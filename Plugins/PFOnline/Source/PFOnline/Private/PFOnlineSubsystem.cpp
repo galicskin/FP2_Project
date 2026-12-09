@@ -1,11 +1,13 @@
 #include "PFOnlineSubsystem.h"
 
 #include "PFOnlineProvider.h"
+#include "PFOnlineSteamProvider.h"
+#include "OnlineSubsystem.h"
 
 void UPFOnlineSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
     Super::Initialize(Collection);
-    ServiceState = EPFOnlineServiceState::Unavailable;
+    InstallProvider(MakeShared<FPFOnlineSteamProvider>(IOnlineSubsystem::Get(FName(TEXT("Steam")))));
 }
 
 void UPFOnlineSubsystem::Deinitialize()
