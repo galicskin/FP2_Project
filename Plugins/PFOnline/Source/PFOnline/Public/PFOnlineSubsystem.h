@@ -117,6 +117,7 @@ private:
     FPFLobbySummary CurrentLobby;
     TArray<FPFUserId> LobbyMembers;
     uint32 LifecycleGeneration = 0;
+    uint32 OperationGeneration = 0;
     bool bAcceptCallbacks = false;
     TFunction<bool(const FString&, bool)> TravelExecutor;
 };

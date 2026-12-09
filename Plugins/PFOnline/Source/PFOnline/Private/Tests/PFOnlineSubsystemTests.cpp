@@ -12,6 +12,10 @@ struct FPFOnlineFakeState
     int32 JoinCalls = 0;
     int32 LeaveCalls = 0;
     int32 ShutdownCount = 0;
+    int32 CancelFindCalls = 0;
+    int32 JoinabilityUpdates = 0;
+    int32 MatchStateUpdates = 0;
+    bool bOwner = false;
     FPFOnFindLobbiesComplete PendingFind;
     FPFOnLobbyComplete PendingJoin;
     FPFOnOperationComplete PendingLeave;
@@ -26,6 +30,7 @@ public:
     }
 
     virtual bool IsAvailable() const override { return bAvailable; }
+    virtual bool IsLobbyOwner() const override { return State->bOwner; }
     virtual void Shutdown() override { ++State->ShutdownCount; }
 
     virtual bool FindLobbies(
@@ -34,6 +39,26 @@ public:
     {
         ++State->FindCalls;
         State->PendingFind = MoveTemp(Completion);
+        return true;
+    }
+
+    virtual bool CancelFindLobbies() override
+    {
+        ++State->CancelFindCalls;
+        return true;
+    }
+
+    virtual bool SetLobbyJoinable(bool, FPFOnOperationComplete Completion) override
+    {
+        ++State->JoinabilityUpdates;
+        Completion(FPFOnlineResult::Success(EPFOnlineOperation::UpdateLobby));
+        return true;
+    }
+
+    virtual bool SetMatchState(EPFLobbyMatchState, FPFOnOperationComplete Completion) override
+    {
+        ++State->MatchStateUpdates;
+        Completion(FPFOnlineResult::Success(EPFOnlineOperation::UpdateLobby));
         return true;
     }
 
@@ -67,6 +92,38 @@ static TSharedRef<FPFOnlineFakeState> InstallFakeProvider(UPFOnlineSubsystem& Su
     return State;
 }
 
+static UPFOnlineSubsystem* CreateTestSubsystem();
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FPFOnlineSubsystemOwnerUpdateGateTest,
+    "PFOnline.Subsystem.RestrictsLobbyUpdatesToLegalOwnerTransitions",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FPFOnlineSubsystemOwnerUpdateGateTest::RunTest(const FString& Parameters)
+{
+    UPFOnlineSubsystem* Subsystem = CreateTestSubsystem();
+    const TSharedRef<FPFOnlineFakeState> Fake = InstallFakeProvider(*Subsystem);
+    FPFLobbySummary Lobby;
+    Lobby.LobbyId.Value = TEXT("109775241012345678");
+    Lobby.MatchState = EPFLobbyMatchState::InGame;
+    Lobby.bJoinable = false;
+    FPFOnlineSubsystemTestAccessor::SetCurrentLobby(*Subsystem, Lobby);
+
+    TestEqual(TEXT("A member cannot mutate Lobby state"),
+        Subsystem->SetMatchState(EPFLobbyMatchState::Waiting).Error,
+        EPFOnlineError::InvalidRequest);
+
+    Fake->bOwner = true;
+    TestEqual(TEXT("The owner cannot reopen admission during InGame"),
+        Subsystem->SetLobbyJoinable(true).Error,
+        EPFOnlineError::InvalidRequest);
+    TestEqual(TEXT("The owner cannot bypass ReturnToLobby"),
+        Subsystem->SetMatchState(EPFLobbyMatchState::Waiting).Error,
+        EPFOnlineError::InvalidRequest);
+    TestEqual(TEXT("No provider update was attempted"), Fake->JoinabilityUpdates + Fake->MatchStateUpdates, 0);
+    return true;
+}
+
 static UPFOnlineSubsystem* CreateTestSubsystem()
 {
     UGameInstance* GameInstance = NewObject<UGameInstance>();
@@ -85,6 +142,31 @@ bool FPFOnlineSubsystemInitializationTest::RunTest(const FString& Parameters)
 
     TestEqual(TEXT("An available provider makes the service ready"),
         Subsystem->GetServiceState(), EPFOnlineServiceState::Ready);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FPFOnlineSubsystemCancelSearchTest,
+    "PFOnline.Subsystem.CancelsSearchAndIgnoresLateResult",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FPFOnlineSubsystemCancelSearchTest::RunTest(const FString& Parameters)
+{
+    UPFOnlineSubsystem* Subsystem = CreateTestSubsystem();
+    const TSharedRef<FPFOnlineFakeState> Fake = InstallFakeProvider(*Subsystem);
+    TestTrue(TEXT("Search starts"), Subsystem->FindLobbies(FPFLobbySearchRequest()).bSuccess);
+    FPFOnFindLobbiesComplete LateCompletion = Fake->PendingFind;
+
+    const FPFOnlineResult CancelResult = Subsystem->CancelFindLobbies();
+    const FPFOnlineResult NextSearch = Subsystem->FindLobbies(FPFLobbySearchRequest());
+    LateCompletion(FPFOnlineResult::Success(EPFOnlineOperation::FindLobbies), {});
+
+    TestTrue(TEXT("Cancellation succeeds"), CancelResult.bSuccess);
+    TestEqual(TEXT("Provider cancellation runs once"), Fake->CancelFindCalls, 1);
+    TestTrue(TEXT("A new search may start immediately"), NextSearch.bSuccess);
+    TestEqual(TEXT("Late completion does not finish the new search"),
+        FPFOnlineSubsystemTestAccessor::GetActiveOperation(*Subsystem),
+        EPFOnlineOperation::FindLobbies);
     return true;
 }
 

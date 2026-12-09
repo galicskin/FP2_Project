@@ -9,7 +9,7 @@ FOnlineSessionSettings PFOnline::BuildLobbySettings(const FPFLobbyCreateRequest&
     Settings.bUsesPresence = true;
     Settings.bUseLobbiesIfAvailable = true;
     Settings.bAllowInvites = true;
-    Settings.bAllowJoinInProgress = false;
+    Settings.bAllowJoinInProgress = true;
     Settings.bShouldAdvertise = true;
     Settings.bAllowJoinViaPresence = Request.Visibility == EPFLobbyVisibility::Public;
     Settings.bAllowJoinViaPresenceFriendsOnly = Request.Visibility == EPFLobbyVisibility::FriendsOnly;
@@ -84,4 +84,14 @@ EPFOnlineError PFOnline::ValidateLobbyForJoin(
         return EPFOnlineError::LobbyNotJoinable;
     }
     return EPFOnlineError::None;
+}
+
+bool PFOnline::ShouldRequestConnection(
+    const EPFLobbyMatchState PreviousState,
+    const EPFLobbyMatchState CurrentState,
+    const bool bIsLobbyOwner)
+{
+    return !bIsLobbyOwner
+        && PreviousState != EPFLobbyMatchState::InGame
+        && CurrentState == EPFLobbyMatchState::InGame;
 }

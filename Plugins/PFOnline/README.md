@@ -74,5 +74,7 @@ UE 5.8의 Online Subsystem Steam `FindSessionById`는 실제 Steam Lobby 조회�
 
 - 개발 App ID는 Steam Spacewar의 `480`이다.
 - 출시 전 `SteamDevAppId`와 Steamworks 설정을 실제 게임 App ID로 교체한다.
+- Listen Server 전송은 `SteamSockets` NetDriver와 Steam relay networking을 사용한다.
+- Shipping 빌드에서는 Target 설정의 `UE_PROJECT_STEAMSHIPPINGID`도 실제 App ID로 설정한다.
 - Steam Client가 실행되고 로그인된 환경에서 패키지 빌드를 시험한다.
 - 한 Steam 계정으로 같은 컴퓨터에서 실행한 PIE만으로 최종 검증하지 않는다.

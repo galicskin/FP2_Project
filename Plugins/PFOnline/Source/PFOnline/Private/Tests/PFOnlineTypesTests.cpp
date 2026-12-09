@@ -16,6 +16,12 @@ bool FPFOnlineValidSteamLobbyIdTest::RunTest(const FString& Parameters)
         FPFLobbyId::TryParseSteamLobbyId(TEXT("109775241012345678"), LobbyId));
     TestEqual(TEXT("Parsed value is preserved exactly"), LobbyId.Value, FString(TEXT("109775241012345678")));
 
+    FPFLobbyId CanonicalLobbyId;
+    TestTrue(TEXT("Leading zero input remains valid"),
+        FPFLobbyId::TryParseSteamLobbyId(TEXT("000109775241012345678"), CanonicalLobbyId));
+    TestEqual(TEXT("Parsed value is stored canonically"),
+        CanonicalLobbyId.Value, FString(TEXT("109775241012345678")));
+
     return true;
 }
 

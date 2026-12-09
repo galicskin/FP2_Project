@@ -31,4 +31,10 @@ public:
     {
         Subsystem.TravelExecutor = MoveTemp(Executor);
     }
+
+    static EPFOnlineOperation GetActiveOperation(const UPFOnlineSubsystem& Subsystem)
+    {
+        return Subsystem.ActiveOperation;
+    }
+
 };

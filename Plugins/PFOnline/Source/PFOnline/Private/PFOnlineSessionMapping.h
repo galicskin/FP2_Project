@@ -24,4 +24,8 @@ namespace PFOnline
     EPFOnlineError ValidateLobbyForJoin(
         const FPFLobbySummary& Lobby,
         const FString& ExpectedProtocolVersion);
+    bool ShouldRequestConnection(
+        EPFLobbyMatchState PreviousState,
+        EPFLobbyMatchState CurrentState,
+        bool bIsLobbyOwner);
 }

@@ -17,7 +17,8 @@ public class PFOnline : ModuleRules
         {
             "OnlineSubsystem",
             "OnlineSubsystemUtils",
-            "OnlineSubsystemSteam"
+            "OnlineSubsystemSteam",
+            "Projects"
         });
     }
 }

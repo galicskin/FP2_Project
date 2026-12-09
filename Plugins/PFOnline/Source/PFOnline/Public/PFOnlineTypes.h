@@ -106,7 +106,7 @@ struct PFONLINE_API FPFLobbyId
             return false;
         }
 
-        OutLobbyId.Value = Text;
+        OutLobbyId.Value = LexToString(ParsedValue);
         return true;
     }
 
@@ -127,6 +127,11 @@ struct PFONLINE_API FPFUserId
     bool IsValid() const
     {
         return !Value.IsEmpty();
+    }
+
+    bool operator==(const FPFUserId& Other) const
+    {
+        return Value == Other.Value;
     }
 };
 

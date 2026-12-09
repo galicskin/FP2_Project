@@ -23,6 +23,10 @@
 			"Enabled": true
 		},
 		{
+			"Name": "SteamSockets",
+			"Enabled": true
+		},
+		{
 			"Name": "PFOnline",
 			"Enabled": true
 		}

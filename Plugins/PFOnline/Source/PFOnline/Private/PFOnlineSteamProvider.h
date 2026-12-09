@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/Ticker.h"
 #include "Interfaces/OnlineSessionInterface.h"
 #include "Interfaces/OnlineExternalUIInterface.h"
 #include "OnlineSessionSettings.h"
@@ -19,8 +20,10 @@ public:
     virtual void Shutdown() override;
     virtual void SetInviteAcceptedHandler(FPFOnLobbyComplete Handler) override;
     virtual void SetConnectRequestedHandler(FPFOnConnectRequested Handler) override;
+    virtual void SetLobbyObservedHandler(FPFOnLobbyObserved Handler) override;
     virtual bool CreateLobby(const FPFLobbyCreateRequest& Request, FPFOnLobbyComplete Completion) override;
     virtual bool FindLobbies(const FPFLobbySearchRequest& Request, FPFOnFindLobbiesComplete Completion) override;
+    virtual bool CancelFindLobbies() override;
     virtual bool JoinLobby(const FPFLobbyId& LobbyId, FPFOnLobbyComplete Completion) override;
     virtual bool LeaveLobby(FPFOnOperationComplete Completion) override;
     virtual bool OpenInviteUI(FPFOnOperationComplete Completion) override;
@@ -48,7 +51,8 @@ private:
         int32 ControllerId,
         FUniqueNetIdPtr UserId,
         const FOnlineSessionSearchResult& InviteResult);
-    void OnSessionSettingsUpdated(FName SessionName, const FOnlineSessionSettings& Settings);
+    bool TickLobbyObservation(float DeltaSeconds);
+    void ObserveNamedLobby();
     void ClearSessionDelegates();
 
     IOnlineSubsystem* Subsystem = nullptr;
@@ -65,7 +69,13 @@ private:
     FPFOnOperationComplete PendingOperationCompletion;
     FPFOnLobbyComplete InviteAcceptedHandler;
     FPFOnConnectRequested ConnectRequestedHandler;
+    FPFOnLobbyObserved LobbyObservedHandler;
     bool bJoiningFromInvite = false;
+    uint64 LobbyAttemptId = 0;
+    uint64 SessionOperationAttemptId = 0;
+    bool bHasObservedMatchState = false;
+    EPFLobbyMatchState ObservedMatchState = EPFLobbyMatchState::Waiting;
+    TArray<FPFUserId> ObservedMembers;
 
     FDelegateHandle CreateHandle;
     FDelegateHandle FindHandle;
@@ -73,5 +83,5 @@ private:
     FDelegateHandle DestroyHandle;
     FDelegateHandle UpdateHandle;
     FDelegateHandle InviteAcceptedHandle;
-    FDelegateHandle SessionSettingsUpdatedHandle;
+    FTSTicker::FDelegateHandle LobbyObservationTickerHandle;
 };

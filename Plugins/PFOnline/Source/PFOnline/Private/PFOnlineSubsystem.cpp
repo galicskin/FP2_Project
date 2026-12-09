@@ -86,6 +86,18 @@ void UPFOnlineSubsystem::InstallProvider(TSharedPtr<IPFOnlineProvider> InProvide
                 }
                 WeakThis->OnConnectionStateChanged.Broadcast(Result);
             });
+        Provider->SetLobbyObservedHandler(
+            [WeakThis = TWeakObjectPtr<UPFOnlineSubsystem>(this), Generation](
+                const FPFLobbySummary& Lobby, const TArray<FPFUserId>& Members)
+            {
+                if (!WeakThis.IsValid() || !WeakThis->AcceptsCallback(Generation))
+                {
+                    return;
+                }
+                WeakThis->CurrentLobby = Lobby;
+                WeakThis->LobbyMembers = Members;
+                WeakThis->OnLobbyMembersChanged.Broadcast(Members);
+            });
     }
 }
 
@@ -121,6 +133,7 @@ FPFOnlineResult UPFOnlineSubsystem::BeginOperation(const EPFOnlineOperation Oper
     }
 
     ActiveOperation = Operation;
+    ++OperationGeneration;
     return FPFOnlineResult::Success(Operation);
 }
 
@@ -181,11 +194,13 @@ FPFOnlineResult UPFOnlineSubsystem::FindLobbies(const FPFLobbySearchRequest& Req
     }
 
     const uint32 Generation = LifecycleGeneration;
+    const uint32 SearchGeneration = OperationGeneration;
     const bool bStarted = Provider->FindLobbies(Request,
-        [WeakThis = TWeakObjectPtr<UPFOnlineSubsystem>(this), Generation](
+        [WeakThis = TWeakObjectPtr<UPFOnlineSubsystem>(this), Generation, SearchGeneration](
             const FPFOnlineResult& Result, const TArray<FPFLobbySummary>& Lobbies)
         {
-            if (!WeakThis.IsValid() || !WeakThis->AcceptsCallback(Generation))
+            if (!WeakThis.IsValid() || !WeakThis->AcceptsCallback(Generation)
+                || WeakThis->OperationGeneration != SearchGeneration)
             {
                 return;
             }
@@ -213,7 +228,8 @@ FPFOnlineResult UPFOnlineSubsystem::JoinLobbyById(const FString& LobbyIdText)
 
 FPFOnlineResult UPFOnlineSubsystem::JoinLobby(const FPFLobbyId& LobbyId)
 {
-    if (!LobbyId.IsValid())
+    FPFLobbyId CanonicalLobbyId;
+    if (!FPFLobbyId::TryParseSteamLobbyId(LobbyId.Value, CanonicalLobbyId))
     {
         return FPFOnlineResult::Failure(EPFOnlineOperation::JoinLobby, EPFOnlineError::InvalidRequest);
     }
@@ -225,7 +241,7 @@ FPFOnlineResult UPFOnlineSubsystem::JoinLobby(const FPFLobbyId& LobbyId)
     }
 
     const uint32 Generation = LifecycleGeneration;
-    const bool bStarted = Provider->JoinLobby(LobbyId,
+    const bool bStarted = Provider->JoinLobby(CanonicalLobbyId,
         [WeakThis = TWeakObjectPtr<UPFOnlineSubsystem>(this), Generation](
             const FPFOnlineResult& Result, const FPFLobbySummary& Lobby)
         {
@@ -270,6 +286,7 @@ FPFOnlineResult UPFOnlineSubsystem::LeaveLobby()
             {
                 WeakThis->CurrentLobby = FPFLobbySummary();
                 WeakThis->LobbyMembers.Reset();
+                WeakThis->OnLobbyMembersChanged.Broadcast(WeakThis->LobbyMembers);
             }
             WeakThis->OnLobbyLeft.Broadcast(Result);
         });
@@ -305,6 +322,12 @@ FPFOnlineResult UPFOnlineSubsystem::OpenInviteUI()
 
 FPFOnlineResult UPFOnlineSubsystem::SetLobbyJoinable(const bool bJoinable)
 {
+    if (!Provider || !Provider->IsLobbyOwner() || !CurrentLobby.LobbyId.IsValid()
+        || (bJoinable && CurrentLobby.MatchState != EPFLobbyMatchState::Waiting))
+    {
+        return FPFOnlineResult::Failure(
+            EPFOnlineOperation::UpdateLobby, EPFOnlineError::InvalidRequest);
+    }
     const FPFOnlineResult Accepted = BeginOperation(EPFOnlineOperation::UpdateLobby);
     if (!Accepted.bSuccess) return Accepted;
     const uint32 Generation = LifecycleGeneration;
@@ -324,6 +347,27 @@ FPFOnlineResult UPFOnlineSubsystem::SetLobbyJoinable(const bool bJoinable)
 
 FPFOnlineResult UPFOnlineSubsystem::SetMatchState(const EPFLobbyMatchState MatchState)
 {
+    if (!Provider || !Provider->IsLobbyOwner() || !CurrentLobby.LobbyId.IsValid())
+    {
+        return FPFOnlineResult::Failure(
+            EPFOnlineOperation::UpdateLobby, EPFOnlineError::InvalidRequest);
+    }
+    const bool bLegalTransition =
+        (CurrentLobby.MatchState == EPFLobbyMatchState::Waiting
+            && MatchState == EPFLobbyMatchState::Starting)
+        || (CurrentLobby.MatchState == EPFLobbyMatchState::Starting
+            && (MatchState == EPFLobbyMatchState::InGame
+                || MatchState == EPFLobbyMatchState::Waiting))
+        || (CurrentLobby.MatchState == EPFLobbyMatchState::InGame
+            && MatchState == EPFLobbyMatchState::Returning)
+        || (CurrentLobby.MatchState == EPFLobbyMatchState::Returning
+            && (MatchState == EPFLobbyMatchState::Waiting
+                || MatchState == EPFLobbyMatchState::InGame));
+    if (!bLegalTransition)
+    {
+        return FPFOnlineResult::Failure(
+            EPFOnlineOperation::UpdateLobby, EPFOnlineError::InvalidRequest);
+    }
     const FPFOnlineResult Accepted = BeginOperation(EPFOnlineOperation::UpdateLobby);
     if (!Accepted.bSuccess) return Accepted;
     const uint32 Generation = LifecycleGeneration;
@@ -496,7 +540,21 @@ FPFOnlineResult UPFOnlineSubsystem::ReturnToLobby(const FString& MapPath)
 
 FPFOnlineResult UPFOnlineSubsystem::CancelFindLobbies()
 {
-    return FPFOnlineResult::Failure(EPFOnlineOperation::FindLobbies, EPFOnlineError::ServiceUnavailable);
+    if (!Provider || ActiveOperation != EPFOnlineOperation::FindLobbies)
+    {
+        return FPFOnlineResult::Failure(
+            EPFOnlineOperation::FindLobbies, EPFOnlineError::InvalidRequest);
+    }
+    if (!Provider->CancelFindLobbies())
+    {
+        return FPFOnlineResult::Failure(
+            EPFOnlineOperation::FindLobbies, EPFOnlineError::UnknownProviderFailure);
+    }
+    ++OperationGeneration;
+    ActiveOperation = EPFOnlineOperation::None;
+    const FPFOnlineResult Result = FPFOnlineResult::Success(EPFOnlineOperation::FindLobbies);
+    OnLobbySearchCompleted.Broadcast(Result, {});
+    return Result;
 }
 
 bool UPFOnlineSubsystem::ExecuteTravel(const FString& Url, const bool bServerTravel)

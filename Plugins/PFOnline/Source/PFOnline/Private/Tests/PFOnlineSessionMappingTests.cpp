@@ -23,12 +23,32 @@ bool FPFOnlinePublicSettingsTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Public Lobby is advertised"), Settings.bShouldAdvertise);
     TestTrue(TEXT("Steam presence and Lobbies use the same path"), Settings.bUsesPresence);
     TestTrue(TEXT("Steam Lobby transport is requested"), Settings.bUseLobbiesIfAvailable);
+    TestTrue(TEXT("Waiting Lobby remains joinable as members arrive"), Settings.bAllowJoinInProgress);
     TestTrue(TEXT("Public users may join through presence"), Settings.bAllowJoinViaPresence);
     TestFalse(TEXT("Public Lobby is not friends-only"), Settings.bAllowJoinViaPresenceFriendsOnly);
 
     FString StoredProtocol;
     Settings.Get(PFOnline::ProtocolVersionKey, StoredProtocol);
     TestEqual(TEXT("Protocol version is advertised"), StoredProtocol, FString(TEXT("7")));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FPFOnlineMatchTransitionTest,
+    "PFOnline.SessionMapping.DetectsRemoteMatchStart",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FPFOnlineMatchTransitionTest::RunTest(const FString& Parameters)
+{
+    TestTrue(TEXT("A member connects when the Lobby enters InGame"),
+        PFOnline::ShouldRequestConnection(
+            EPFLobbyMatchState::Starting, EPFLobbyMatchState::InGame, false));
+    TestFalse(TEXT("The owner never client-travels to itself"),
+        PFOnline::ShouldRequestConnection(
+            EPFLobbyMatchState::Starting, EPFLobbyMatchState::InGame, true));
+    TestFalse(TEXT("Repeated InGame observations do not retrigger travel"),
+        PFOnline::ShouldRequestConnection(
+            EPFLobbyMatchState::InGame, EPFLobbyMatchState::InGame, false));
     return true;
 }
 
