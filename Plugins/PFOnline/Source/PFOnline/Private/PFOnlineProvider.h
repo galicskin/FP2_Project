@@ -6,6 +6,7 @@
 using FPFOnOperationComplete = TFunction<void(const FPFOnlineResult&)>;
 using FPFOnFindLobbiesComplete = TFunction<void(const FPFOnlineResult&, const TArray<FPFLobbySummary>&)>;
 using FPFOnLobbyComplete = TFunction<void(const FPFOnlineResult&, const FPFLobbySummary&)>;
+using FPFOnConnectRequested = TFunction<void(const FString&)>;
 
 class IPFOnlineProvider
 {
@@ -13,7 +14,10 @@ public:
     virtual ~IPFOnlineProvider() = default;
 
     virtual bool IsAvailable() const = 0;
+    virtual bool IsLobbyOwner() const { return false; }
     virtual void Shutdown() = 0;
+    virtual void SetInviteAcceptedHandler(FPFOnLobbyComplete) { }
+    virtual void SetConnectRequestedHandler(FPFOnConnectRequested) { }
 
     virtual bool CreateLobby(const FPFLobbyCreateRequest&, FPFOnLobbyComplete) { return false; }
     virtual bool FindLobbies(const FPFLobbySearchRequest&, FPFOnFindLobbiesComplete) { return false; }

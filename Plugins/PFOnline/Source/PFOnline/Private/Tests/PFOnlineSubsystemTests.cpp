@@ -4,6 +4,7 @@
 #include "Engine/GameInstance.h"
 #include "PFOnlineProvider.h"
 #include "PFOnlineSubsystem.h"
+#include "PFOnlineSubsystemTestAccessor.h"
 
 struct FPFOnlineFakeState
 {
@@ -58,22 +59,13 @@ private:
     TSharedRef<FPFOnlineFakeState> State;
 };
 
-class FPFOnlineSubsystemTestAccessor
+static TSharedRef<FPFOnlineFakeState> InstallFakeProvider(UPFOnlineSubsystem& Subsystem)
 {
-public:
-    static TSharedRef<FPFOnlineFakeState> InstallFake(UPFOnlineSubsystem& Subsystem)
-    {
-        TSharedRef<FPFOnlineFakeState> State = MakeShared<FPFOnlineFakeState>();
-        TSharedPtr<FPFOnlineFakeProvider> Fake = MakeShared<FPFOnlineFakeProvider>(State);
-        Subsystem.InstallProvider(MoveTemp(Fake));
-        return State;
-    }
-
-    static void Deinitialize(UPFOnlineSubsystem& Subsystem)
-    {
-        Subsystem.ResetProvider();
-    }
-};
+    TSharedRef<FPFOnlineFakeState> State = MakeShared<FPFOnlineFakeState>();
+    FPFOnlineSubsystemTestAccessor::InstallProvider(
+        Subsystem, MakeShared<FPFOnlineFakeProvider>(State));
+    return State;
+}
 
 static UPFOnlineSubsystem* CreateTestSubsystem()
 {
@@ -89,7 +81,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FPFOnlineSubsystemInitializationTest::RunTest(const FString& Parameters)
 {
     UPFOnlineSubsystem* Subsystem = CreateTestSubsystem();
-    FPFOnlineSubsystemTestAccessor::InstallFake(*Subsystem);
+    InstallFakeProvider(*Subsystem);
 
     TestEqual(TEXT("An available provider makes the service ready"),
         Subsystem->GetServiceState(), EPFOnlineServiceState::Ready);
@@ -104,7 +96,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FPFOnlineSubsystemDuplicateSearchTest::RunTest(const FString& Parameters)
 {
     UPFOnlineSubsystem* Subsystem = CreateTestSubsystem();
-    const TSharedRef<FPFOnlineFakeState> Fake = FPFOnlineSubsystemTestAccessor::InstallFake(*Subsystem);
+    const TSharedRef<FPFOnlineFakeState> Fake = InstallFakeProvider(*Subsystem);
 
     const FPFOnlineResult First = Subsystem->FindLobbies(FPFLobbySearchRequest());
     const FPFOnlineResult Second = Subsystem->FindLobbies(FPFLobbySearchRequest());
@@ -124,7 +116,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FPFOnlineSubsystemJoinDuringLeaveTest::RunTest(const FString& Parameters)
 {
     UPFOnlineSubsystem* Subsystem = CreateTestSubsystem();
-    const TSharedRef<FPFOnlineFakeState> Fake = FPFOnlineSubsystemTestAccessor::InstallFake(*Subsystem);
+    const TSharedRef<FPFOnlineFakeState> Fake = InstallFakeProvider(*Subsystem);
     FPFLobbyId LobbyId;
     FPFLobbyId::TryParseSteamLobbyId(TEXT("109775241012345678"), LobbyId);
 
@@ -145,7 +137,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FPFOnlineSubsystemInvalidIdTest::RunTest(const FString& Parameters)
 {
     UPFOnlineSubsystem* Subsystem = CreateTestSubsystem();
-    const TSharedRef<FPFOnlineFakeState> Fake = FPFOnlineSubsystemTestAccessor::InstallFake(*Subsystem);
+    const TSharedRef<FPFOnlineFakeState> Fake = InstallFakeProvider(*Subsystem);
 
     const FPFOnlineResult Result = Subsystem->JoinLobbyById(TEXT("invalid"));
 
@@ -162,7 +154,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FPFOnlineSubsystemDeinitializeTest::RunTest(const FString& Parameters)
 {
     UPFOnlineSubsystem* Subsystem = CreateTestSubsystem();
-    const TSharedRef<FPFOnlineFakeState> Fake = FPFOnlineSubsystemTestAccessor::InstallFake(*Subsystem);
+    const TSharedRef<FPFOnlineFakeState> Fake = InstallFakeProvider(*Subsystem);
     Subsystem->FindLobbies(FPFLobbySearchRequest());
     FPFOnFindLobbiesComplete LateCompletion = Fake->PendingFind;
 

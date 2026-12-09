@@ -10,7 +10,17 @@ const FName FPFOnlineSteamProvider::LobbySessionName(TEXT("PFGameLobby"));
 FPFOnlineSteamProvider::FPFOnlineSteamProvider(IOnlineSubsystem* InSubsystem)
     : Subsystem(InSubsystem)
     , Sessions(InSubsystem ? InSubsystem->GetSessionInterface() : nullptr)
+    , ExternalUI(InSubsystem ? InSubsystem->GetExternalUIInterface() : nullptr)
 {
+    if (Sessions.IsValid())
+    {
+        InviteAcceptedHandle = Sessions->AddOnSessionUserInviteAcceptedDelegate_Handle(
+            FOnSessionUserInviteAcceptedDelegate::CreateRaw(
+                this, &FPFOnlineSteamProvider::OnInviteAccepted));
+        SessionSettingsUpdatedHandle = Sessions->AddOnSessionSettingsUpdatedDelegate_Handle(
+            FOnSessionSettingsUpdatedDelegate::CreateRaw(
+                this, &FPFOnlineSteamProvider::OnSessionSettingsUpdated));
+    }
 }
 
 FPFOnlineSteamProvider::~FPFOnlineSteamProvider()
@@ -23,6 +33,26 @@ bool FPFOnlineSteamProvider::IsAvailable() const
     return Subsystem != nullptr && Sessions.IsValid();
 }
 
+bool FPFOnlineSteamProvider::IsLobbyOwner() const
+{
+    if (!Subsystem || !Sessions.IsValid()) return false;
+    const FNamedOnlineSession* Session = Sessions->GetNamedSession(LobbySessionName);
+    const IOnlineIdentityPtr Identity = Subsystem->GetIdentityInterface();
+    const FUniqueNetIdPtr LocalUserId = Identity.IsValid() ? Identity->GetUniquePlayerId(0) : nullptr;
+    return Session && Session->OwningUserId.IsValid() && LocalUserId.IsValid()
+        && *Session->OwningUserId == *LocalUserId;
+}
+
+void FPFOnlineSteamProvider::SetInviteAcceptedHandler(FPFOnLobbyComplete Handler)
+{
+    InviteAcceptedHandler = MoveTemp(Handler);
+}
+
+void FPFOnlineSteamProvider::SetConnectRequestedHandler(FPFOnConnectRequested Handler)
+{
+    ConnectRequestedHandler = MoveTemp(Handler);
+}
+
 void FPFOnlineSteamProvider::Shutdown()
 {
     if (Sessions.IsValid())
@@ -32,12 +62,25 @@ void FPFOnlineSteamProvider::Shutdown()
             Sessions->CancelFindSessions();
         }
         ClearSessionDelegates();
+        if (InviteAcceptedHandle.IsValid())
+        {
+            Sessions->ClearOnSessionUserInviteAcceptedDelegate_Handle(InviteAcceptedHandle);
+            InviteAcceptedHandle.Reset();
+        }
+        if (SessionSettingsUpdatedHandle.IsValid())
+        {
+            Sessions->ClearOnSessionSettingsUpdatedDelegate_Handle(SessionSettingsUpdatedHandle);
+            SessionSettingsUpdatedHandle.Reset();
+        }
     }
 
     ActiveSearch.Reset();
     PendingLobbyCompletion = nullptr;
     PendingFindCompletion = nullptr;
     PendingOperationCompletion = nullptr;
+    InviteAcceptedHandler = nullptr;
+    ConnectRequestedHandler = nullptr;
+    ExternalUI.Reset();
     Sessions.Reset();
     Subsystem = nullptr;
 }
@@ -254,6 +297,20 @@ void FPFOnlineSteamProvider::OnJoinSessionComplete(
             : EPFOnlineError::ConnectionFailure;
         Completion(FPFOnlineResult::Failure(EPFOnlineOperation::JoinLobby, Error), {});
     }
+    bJoiningFromInvite = false;
+}
+
+bool FPFOnlineSteamProvider::OpenInviteUI(FPFOnOperationComplete Completion)
+{
+    if (!ExternalUI.IsValid() || !Sessions.IsValid() || !Sessions->GetNamedSession(LobbySessionName))
+    {
+        return false;
+    }
+    const bool bOpened = ExternalUI->ShowInviteUI(0, LobbySessionName);
+    Completion(bOpened
+        ? FPFOnlineResult::Success(EPFOnlineOperation::OpenInviteUI)
+        : FPFOnlineResult::Failure(EPFOnlineOperation::OpenInviteUI, EPFOnlineError::InviteRejected));
+    return bOpened;
 }
 
 bool FPFOnlineSteamProvider::LeaveLobby(FPFOnOperationComplete Completion)
@@ -334,6 +391,69 @@ void FPFOnlineSteamProvider::OnUpdateSessionComplete(
     Completion(bWasSuccessful
         ? FPFOnlineResult::Success(EPFOnlineOperation::UpdateLobby)
         : FPFOnlineResult::Failure(EPFOnlineOperation::UpdateLobby, EPFOnlineError::UnknownProviderFailure));
+}
+
+void FPFOnlineSteamProvider::OnInviteAccepted(
+    const bool bWasSuccessful,
+    const int32 ControllerId,
+    FUniqueNetIdPtr UserId,
+    const FOnlineSessionSearchResult& InviteResult)
+{
+    if (!InviteAcceptedHandler)
+    {
+        return;
+    }
+    if (!bWasSuccessful || !InviteResult.IsValid())
+    {
+        InviteAcceptedHandler(
+            FPFOnlineResult::Failure(EPFOnlineOperation::JoinLobby, EPFOnlineError::InviteRejected), {});
+        return;
+    }
+
+    const FPFLobbySummary Lobby = MapSearchResult(InviteResult);
+    const FString Protocol = ActiveProtocolVersion.IsEmpty() ? TEXT("1") : ActiveProtocolVersion;
+    const EPFOnlineError ValidationError = PFOnline::ValidateLobbyForJoin(Lobby, Protocol);
+    if (ValidationError != EPFOnlineError::None)
+    {
+        InviteAcceptedHandler(FPFOnlineResult::Failure(EPFOnlineOperation::JoinLobby, ValidationError), Lobby);
+        return;
+    }
+
+    PendingJoinSearchResult = InviteResult;
+    PendingLobbyCompletion = InviteAcceptedHandler;
+    bJoiningFromInvite = true;
+    JoinHandle = Sessions->AddOnJoinSessionCompleteDelegate_Handle(
+        FOnJoinSessionCompleteDelegate::CreateRaw(this, &FPFOnlineSteamProvider::OnJoinSessionComplete));
+    if (!Sessions->JoinSession(0, LobbySessionName, PendingJoinSearchResult))
+    {
+        Sessions->ClearOnJoinSessionCompleteDelegate_Handle(JoinHandle);
+        JoinHandle.Reset();
+        PendingLobbyCompletion = nullptr;
+        bJoiningFromInvite = false;
+        InviteAcceptedHandler(
+            FPFOnlineResult::Failure(EPFOnlineOperation::JoinLobby, EPFOnlineError::ConnectionFailure), Lobby);
+    }
+}
+
+void FPFOnlineSteamProvider::OnSessionSettingsUpdated(
+    const FName SessionName,
+    const FOnlineSessionSettings& Settings)
+{
+    if (SessionName != LobbySessionName || IsLobbyOwner() || !ConnectRequestedHandler)
+    {
+        return;
+    }
+    int32 MatchState = static_cast<int32>(EPFLobbyMatchState::Waiting);
+    Settings.Get(PFOnline::MatchStateKey, MatchState);
+    if (MatchState != static_cast<int32>(EPFLobbyMatchState::InGame))
+    {
+        return;
+    }
+    FString ConnectString;
+    if (Sessions->GetResolvedConnectString(LobbySessionName, ConnectString) && !ConnectString.IsEmpty())
+    {
+        ConnectRequestedHandler(ConnectString);
+    }
 }
 
 void FPFOnlineSteamProvider::ClearSessionDelegates()

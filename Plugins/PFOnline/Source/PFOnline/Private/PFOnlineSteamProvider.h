@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Interfaces/OnlineSessionInterface.h"
+#include "Interfaces/OnlineExternalUIInterface.h"
 #include "OnlineSessionSettings.h"
 #include "PFOnlineProvider.h"
 
@@ -14,11 +15,15 @@ public:
     virtual ~FPFOnlineSteamProvider() override;
 
     virtual bool IsAvailable() const override;
+    virtual bool IsLobbyOwner() const override;
     virtual void Shutdown() override;
+    virtual void SetInviteAcceptedHandler(FPFOnLobbyComplete Handler) override;
+    virtual void SetConnectRequestedHandler(FPFOnConnectRequested Handler) override;
     virtual bool CreateLobby(const FPFLobbyCreateRequest& Request, FPFOnLobbyComplete Completion) override;
     virtual bool FindLobbies(const FPFLobbySearchRequest& Request, FPFOnFindLobbiesComplete Completion) override;
     virtual bool JoinLobby(const FPFLobbyId& LobbyId, FPFOnLobbyComplete Completion) override;
     virtual bool LeaveLobby(FPFOnOperationComplete Completion) override;
+    virtual bool OpenInviteUI(FPFOnOperationComplete Completion) override;
     virtual bool SetLobbyJoinable(bool bJoinable, FPFOnOperationComplete Completion) override;
     virtual bool SetMatchState(EPFLobbyMatchState MatchState, FPFOnOperationComplete Completion) override;
 
@@ -38,10 +43,17 @@ private:
     void OnJoinSessionComplete(FName SessionName, EOnJoinSessionCompleteResult::Type Result);
     void OnDestroySessionComplete(FName SessionName, bool bWasSuccessful);
     void OnUpdateSessionComplete(FName SessionName, bool bWasSuccessful);
+    void OnInviteAccepted(
+        bool bWasSuccessful,
+        int32 ControllerId,
+        FUniqueNetIdPtr UserId,
+        const FOnlineSessionSearchResult& InviteResult);
+    void OnSessionSettingsUpdated(FName SessionName, const FOnlineSessionSettings& Settings);
     void ClearSessionDelegates();
 
     IOnlineSubsystem* Subsystem = nullptr;
     IOnlineSessionPtr Sessions;
+    IOnlineExternalUIPtr ExternalUI;
     TSharedPtr<FOnlineSessionSearch> ActiveSearch;
     FString ActiveProtocolVersion;
     FPFLobbyId DirectJoinLobbyId;
@@ -51,10 +63,15 @@ private:
     FPFOnLobbyComplete PendingLobbyCompletion;
     FPFOnFindLobbiesComplete PendingFindCompletion;
     FPFOnOperationComplete PendingOperationCompletion;
+    FPFOnLobbyComplete InviteAcceptedHandler;
+    FPFOnConnectRequested ConnectRequestedHandler;
+    bool bJoiningFromInvite = false;
 
     FDelegateHandle CreateHandle;
     FDelegateHandle FindHandle;
     FDelegateHandle JoinHandle;
     FDelegateHandle DestroyHandle;
     FDelegateHandle UpdateHandle;
+    FDelegateHandle InviteAcceptedHandle;
+    FDelegateHandle SessionSettingsUpdatedHandle;
 };

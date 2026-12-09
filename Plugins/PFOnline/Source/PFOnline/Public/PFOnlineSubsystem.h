@@ -104,6 +104,12 @@ private:
     void InstallProvider(TSharedPtr<IPFOnlineProvider> InProvider);
     void ResetProvider();
     bool AcceptsCallback(uint32 CallbackGeneration) const;
+    bool ExecuteTravel(const FString& Url, bool bServerTravel);
+    void RestoreWaitingAfterTravelFailure(uint32 CallbackGeneration);
+    void FinishTravelOperation(
+        EPFOnlineOperation Operation,
+        EPFLobbyMatchState FinalState,
+        const FPFOnlineResult& Result);
 
     TSharedPtr<IPFOnlineProvider> Provider;
     EPFOnlineServiceState ServiceState = EPFOnlineServiceState::Unavailable;
@@ -112,4 +118,5 @@ private:
     TArray<FPFUserId> LobbyMembers;
     uint32 LifecycleGeneration = 0;
     bool bAcceptCallbacks = false;
+    TFunction<bool(const FString&, bool)> TravelExecutor;
 };
