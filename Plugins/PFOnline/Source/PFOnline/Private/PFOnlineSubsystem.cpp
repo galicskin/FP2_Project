@@ -44,7 +44,7 @@ void UPFOnlineSubsystem::Initialize(FSubsystemCollectionBase& Collection)
         NetworkFailureHandle = GEngine->OnNetworkFailure().AddWeakLambda(
             this, [this](UWorld* World, UNetDriver* Driver, ENetworkFailure::Type, const FString&)
             {
-                if (World == GetWorld() && (!Driver || Driver == World->GetNetDriver()))
+                if (bClientTravelPending && (!World || World == GetWorld()))
                 {
                     HandlePendingTravelFailure();
                 }
@@ -129,6 +129,12 @@ void UPFOnlineSubsystem::InstallProvider(TSharedPtr<IPFOnlineProvider> InProvide
                 {
                     return;
                 }
+                APlayerController* ExistingController = WeakThis->GetWorld()
+                    ? WeakThis->GetWorld()->GetFirstPlayerController()
+                    : nullptr;
+                WeakThis->PreviousClientConnection = ExistingController
+                    ? ExistingController->GetNetConnection()
+                    : nullptr;
                 const bool bTravelStarted = !ConnectString.IsEmpty()
                     && WeakThis->ExecuteTravel(ConnectString, false);
                 if (bTravelStarted)
@@ -141,6 +147,7 @@ void UPFOnlineSubsystem::InstallProvider(TSharedPtr<IPFOnlineProvider> InProvide
                 }
                 const FPFOnlineResult Result = FPFOnlineResult::Failure(
                     EPFOnlineOperation::StartListenMatch, EPFOnlineError::TravelFailure);
+                WeakThis->PreviousClientConnection.Reset();
                 WeakThis->OnOnlineError.Broadcast(Result);
                 WeakThis->OnConnectionStateChanged.Broadcast(Result);
             });
@@ -170,6 +177,7 @@ void UPFOnlineSubsystem::ResetProvider()
     PendingHostTravelGeneration = 0;
     PendingHostDestination.Reset();
     bClientTravelPending = false;
+    PreviousClientConnection.Reset();
     ServiceState = EPFOnlineServiceState::Unavailable;
 
     if (Provider)
@@ -456,7 +464,7 @@ FPFOnlineResult UPFOnlineSubsystem::SetMatchState(const EPFLobbyMatchState Match
 
 FPFOnlineResult UPFOnlineSubsystem::StartListenMatch(const FString& MapPath, const FString& Options)
 {
-    if (MapPath.IsEmpty() || !CurrentLobby.LobbyId.IsValid()
+    if (!FPackageName::IsValidLongPackageName(MapPath) || !CurrentLobby.LobbyId.IsValid()
         || CurrentLobby.MatchState != EPFLobbyMatchState::Waiting)
     {
         return FPFOnlineResult::Failure(EPFOnlineOperation::StartListenMatch, EPFOnlineError::InvalidRequest);
@@ -524,7 +532,7 @@ FPFOnlineResult UPFOnlineSubsystem::StartListenMatch(const FString& MapPath, con
 
 FPFOnlineResult UPFOnlineSubsystem::ReturnToLobby(const FString& MapPath)
 {
-    if (MapPath.IsEmpty() || !CurrentLobby.LobbyId.IsValid()
+    if (!FPackageName::IsValidLongPackageName(MapPath) || !CurrentLobby.LobbyId.IsValid()
         || CurrentLobby.MatchState != EPFLobbyMatchState::InGame
         || !Provider || !Provider->IsLobbyOwner())
     {
@@ -721,6 +729,7 @@ void UPFOnlineSubsystem::HandlePendingTravelFailure()
     if (bClientTravelPending)
     {
         bClientTravelPending = false;
+        PreviousClientConnection.Reset();
         if (ClientConnectionTickerHandle.IsValid())
         {
             FTSTicker::GetCoreTicker().RemoveTicker(ClientConnectionTickerHandle);
@@ -774,12 +783,14 @@ bool UPFOnlineSubsystem::PollClientConnection(const float DeltaSeconds)
     UWorld* World = GetWorld();
     APlayerController* PlayerController = World ? World->GetFirstPlayerController() : nullptr;
     UNetConnection* Connection = PlayerController ? PlayerController->GetNetConnection() : nullptr;
-    if (!Connection || Connection->GetConnectionState() != USOCK_Open)
+    if (!Connection || Connection == PreviousClientConnection.Get()
+        || Connection->GetConnectionState() != USOCK_Open)
     {
         return true;
     }
 
     bClientTravelPending = false;
+    PreviousClientConnection.Reset();
     ClientConnectionTickerHandle.Reset();
     OnConnectionStateChanged.Broadcast(
         FPFOnlineResult::Success(EPFOnlineOperation::StartListenMatch));
