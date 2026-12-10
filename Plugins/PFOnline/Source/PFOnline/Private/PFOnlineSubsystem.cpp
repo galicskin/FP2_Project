@@ -44,7 +44,17 @@ void UPFOnlineSubsystem::Initialize(FSubsystemCollectionBase& Collection)
         NetworkFailureHandle = GEngine->OnNetworkFailure().AddWeakLambda(
             this, [this](UWorld* World, UNetDriver* Driver, ENetworkFailure::Type, const FString&)
             {
-                if (bClientTravelPending && (!World || World == GetWorld()))
+                bool bOwnedPendingDriver = false;
+                if (Driver)
+                {
+                    if (const FWorldContext* Context =
+                        GEngine->GetWorldContextFromPendingNetGameNetDriver(Driver))
+                    {
+                        bOwnedPendingDriver = Context->OwningGameInstance == GetGameInstance();
+                    }
+                }
+                if (bClientTravelPending
+                    && (World == GetWorld() || (!World && bOwnedPendingDriver)))
                 {
                     HandlePendingTravelFailure();
                 }
