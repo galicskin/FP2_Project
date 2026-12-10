@@ -53,8 +53,8 @@ void UPFOnlineSubsystem::Initialize(FSubsystemCollectionBase& Collection)
                         bOwnedPendingDriver = Context->OwningGameInstance == GetGameInstance();
                     }
                 }
-                if (bClientTravelPending
-                    && (World == GetWorld() || (!World && bOwnedPendingDriver)))
+                if (bClientTravelPending && Driver
+                    && (bOwnedPendingDriver || Driver == PendingClientDriver.Get()))
                 {
                     HandlePendingTravelFailure();
                 }
@@ -158,6 +158,7 @@ void UPFOnlineSubsystem::InstallProvider(TSharedPtr<IPFOnlineProvider> InProvide
                 const FPFOnlineResult Result = FPFOnlineResult::Failure(
                     EPFOnlineOperation::StartListenMatch, EPFOnlineError::TravelFailure);
                 WeakThis->PreviousClientConnection.Reset();
+                WeakThis->PendingClientDriver.Reset();
                 WeakThis->OnOnlineError.Broadcast(Result);
                 WeakThis->OnConnectionStateChanged.Broadcast(Result);
             });
@@ -188,6 +189,7 @@ void UPFOnlineSubsystem::ResetProvider()
     PendingHostDestination.Reset();
     bClientTravelPending = false;
     PreviousClientConnection.Reset();
+    PendingClientDriver.Reset();
     ServiceState = EPFOnlineServiceState::Unavailable;
 
     if (Provider)
@@ -740,6 +742,7 @@ void UPFOnlineSubsystem::HandlePendingTravelFailure()
     {
         bClientTravelPending = false;
         PreviousClientConnection.Reset();
+        PendingClientDriver.Reset();
         if (ClientConnectionTickerHandle.IsValid())
         {
             FTSTicker::GetCoreTicker().RemoveTicker(ClientConnectionTickerHandle);
@@ -791,6 +794,16 @@ bool UPFOnlineSubsystem::PollClientConnection(const float DeltaSeconds)
         return false;
     }
     UWorld* World = GetWorld();
+    if (!PendingClientDriver.IsValid() && GEngine && World)
+    {
+        if (const FWorldContext* Context = GEngine->GetWorldContextFromWorld(World))
+        {
+            if (Context->PendingNetGame)
+            {
+                PendingClientDriver = Context->PendingNetGame->GetNetDriver();
+            }
+        }
+    }
     APlayerController* PlayerController = World ? World->GetFirstPlayerController() : nullptr;
     UNetConnection* Connection = PlayerController ? PlayerController->GetNetConnection() : nullptr;
     if (!Connection || Connection == PreviousClientConnection.Get()
@@ -801,6 +814,7 @@ bool UPFOnlineSubsystem::PollClientConnection(const float DeltaSeconds)
 
     bClientTravelPending = false;
     PreviousClientConnection.Reset();
+    PendingClientDriver.Reset();
     ClientConnectionTickerHandle.Reset();
     OnConnectionStateChanged.Broadcast(
         FPFOnlineResult::Success(EPFOnlineOperation::StartListenMatch));

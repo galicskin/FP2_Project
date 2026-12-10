@@ -10,6 +10,7 @@ class IPFOnlineProvider;
 class FPFOnlineSubsystemTestAccessor;
 class UWorld;
 class UNetConnection;
+class UNetDriver;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FPFOnlineResultEvent, FPFOnlineResult, Result);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(
@@ -138,4 +139,5 @@ private:
     FString PendingHostDestination;
     bool bClientTravelPending = false;
     TWeakObjectPtr<UNetConnection> PreviousClientConnection;
+    TWeakObjectPtr<UNetDriver> PendingClientDriver;
 };
