@@ -39,6 +39,10 @@ Blueprint에서는 `Get Game Instance Subsystem` 노드로 `PFOnlineSubsystem`�
 
 각 비동기 함수의 반환값은 요청이 시작됐는지를 나타낸다. 실제 완료 결과는 대응 이벤트로 처리한다.
 
+- `CancelFindLobbies`도 비동기 요청이다. 취소 완료 이벤트가 올 때까지 새 검색은 거부된다.
+- `StartListenMatch`와 `ReturnToLobby`의 완료 이벤트는 ServerTravel 요청 직후가 아니라 목적지 맵이 실제로 로드된 뒤 발생한다.
+- Lobby 멤버 목록은 Steam Lobby의 실제 멤버 목록을 기준으로 갱신된다.
+
 ## 주요 이벤트
 
 - `OnLobbyCreated`

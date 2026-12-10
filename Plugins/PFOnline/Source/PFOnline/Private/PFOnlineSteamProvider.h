@@ -21,9 +21,10 @@ public:
     virtual void SetInviteAcceptedHandler(FPFOnLobbyComplete Handler) override;
     virtual void SetConnectRequestedHandler(FPFOnConnectRequested Handler) override;
     virtual void SetLobbyObservedHandler(FPFOnLobbyObserved Handler) override;
+    virtual void SetInviteAdmissionHandler(FPFOnInviteAdmission Handler) override;
     virtual bool CreateLobby(const FPFLobbyCreateRequest& Request, FPFOnLobbyComplete Completion) override;
     virtual bool FindLobbies(const FPFLobbySearchRequest& Request, FPFOnFindLobbiesComplete Completion) override;
-    virtual bool CancelFindLobbies() override;
+    virtual bool CancelFindLobbies(FPFOnOperationComplete Completion) override;
     virtual bool JoinLobby(const FPFLobbyId& LobbyId, FPFOnLobbyComplete Completion) override;
     virtual bool LeaveLobby(FPFOnOperationComplete Completion) override;
     virtual bool OpenInviteUI(FPFOnOperationComplete Completion) override;
@@ -67,15 +68,20 @@ private:
     FPFOnLobbyComplete PendingLobbyCompletion;
     FPFOnFindLobbiesComplete PendingFindCompletion;
     FPFOnOperationComplete PendingOperationCompletion;
+    FPFOnOperationComplete PendingCancelFindCompletion;
     FPFOnLobbyComplete InviteAcceptedHandler;
     FPFOnConnectRequested ConnectRequestedHandler;
     FPFOnLobbyObserved LobbyObservedHandler;
+    FPFOnInviteAdmission InviteAdmissionHandler;
     bool bJoiningFromInvite = false;
+    bool bCancelFindPending = false;
     uint64 LobbyAttemptId = 0;
+    uint64 PendingLobbyAttemptId = 0;
     uint64 SessionOperationAttemptId = 0;
     bool bHasObservedMatchState = false;
     EPFLobbyMatchState ObservedMatchState = EPFLobbyMatchState::Waiting;
     TArray<FPFUserId> ObservedMembers;
+    FPFLobbySummary ObservedLobby;
 
     FDelegateHandle CreateHandle;
     FDelegateHandle FindHandle;

@@ -18,6 +18,11 @@ bool FPFOnlineSteamSocketsConfigurationTest::RunTest(const FString& Parameters)
     bool bUseSteamNetworking = false;
     GConfig->GetBool(TEXT("OnlineSubsystemSteam"), TEXT("bUseSteamNetworking"), bUseSteamNetworking, GEngineIni);
     TestTrue(TEXT("Steam networking relay transport is enabled"), bUseSteamNetworking);
+    bool bAllowP2PPacketRelay = false;
+    GConfig->GetBool(
+        TEXT("OnlineSubsystemSteam"), TEXT("bAllowP2PPacketRelay"),
+        bAllowP2PPacketRelay, GEngineIni);
+    TestTrue(TEXT("Steam P2P packet relay is allowed"), bAllowP2PPacketRelay);
     return true;
 }
 

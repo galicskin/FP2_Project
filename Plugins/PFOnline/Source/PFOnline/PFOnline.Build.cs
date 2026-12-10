@@ -20,5 +20,7 @@ public class PFOnline : ModuleRules
             "OnlineSubsystemSteam",
             "Projects"
         });
+
+        AddEngineThirdPartyPrivateStaticDependencies(Target, "Steamworks");
     }
 }

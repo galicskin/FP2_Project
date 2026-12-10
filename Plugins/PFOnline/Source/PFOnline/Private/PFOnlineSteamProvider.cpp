@@ -6,6 +6,7 @@
 #include "PFOnlineSessionMapping.h"
 #include "PFOnlineAsyncOperation.h"
 #include "Containers/Ticker.h"
+#include <steam/steam_api.h>
 
 const FName FPFOnlineSteamProvider::LobbySessionName(TEXT("PFGameLobby"));
 
@@ -59,6 +60,11 @@ void FPFOnlineSteamProvider::SetLobbyObservedHandler(FPFOnLobbyObserved Handler)
     LobbyObservedHandler = MoveTemp(Handler);
 }
 
+void FPFOnlineSteamProvider::SetInviteAdmissionHandler(FPFOnInviteAdmission Handler)
+{
+    InviteAdmissionHandler = MoveTemp(Handler);
+}
+
 void FPFOnlineSteamProvider::Shutdown()
 {
     if (Sessions.IsValid())
@@ -84,9 +90,11 @@ void FPFOnlineSteamProvider::Shutdown()
     PendingLobbyCompletion = nullptr;
     PendingFindCompletion = nullptr;
     PendingOperationCompletion = nullptr;
+    PendingCancelFindCompletion = nullptr;
     InviteAcceptedHandler = nullptr;
     ConnectRequestedHandler = nullptr;
     LobbyObservedHandler = nullptr;
+    InviteAdmissionHandler = nullptr;
     ExternalUI.Reset();
     Sessions.Reset();
     Subsystem = nullptr;
@@ -103,6 +111,7 @@ bool FPFOnlineSteamProvider::CreateLobby(
 
     ActiveProtocolVersion = Request.ProtocolVersion;
     const uint64 AttemptId = ++LobbyAttemptId;
+    PendingLobbyAttemptId = AttemptId;
     PendingLobbyCompletion = MoveTemp(Completion);
     CreateHandle = Sessions->AddOnCreateSessionCompleteDelegate_Handle(
         FOnCreateSessionCompleteDelegate::CreateRaw(this, &FPFOnlineSteamProvider::OnCreateSessionComplete));
@@ -134,7 +143,7 @@ bool FPFOnlineSteamProvider::FindLobbies(
     return BeginSearch(Request, ESearchPurpose::PublicDiscovery);
 }
 
-bool FPFOnlineSteamProvider::CancelFindLobbies()
+bool FPFOnlineSteamProvider::CancelFindLobbies(FPFOnOperationComplete Completion)
 {
     if (!Sessions.IsValid() || SearchPurpose != ESearchPurpose::PublicDiscovery
         || !ActiveSearch.IsValid() || !PendingFindCompletion)
@@ -142,10 +151,12 @@ bool FPFOnlineSteamProvider::CancelFindLobbies()
         return false;
     }
     const bool bCancelRequested = Sessions->CancelFindSessions();
-    if (FindHandle.IsValid()) Sessions->ClearOnFindSessionsCompleteDelegate_Handle(FindHandle);
-    FindHandle.Reset();
-    ActiveSearch.Reset();
-    PendingFindCompletion = nullptr;
+    if (!bCancelRequested)
+    {
+        return false;
+    }
+    bCancelFindPending = true;
+    PendingCancelFindCompletion = MoveTemp(Completion);
     return bCancelRequested;
 }
 
@@ -159,6 +170,7 @@ bool FPFOnlineSteamProvider::JoinLobby(
     }
 
     PendingLobbyCompletion = MoveTemp(Completion);
+    PendingLobbyAttemptId = ++LobbyAttemptId;
     DirectJoinLobbyId = LobbyId;
 
     FPFLobbySearchRequest Request;
@@ -255,6 +267,19 @@ void FPFOnlineSteamProvider::OnFindSessionsComplete(const bool bWasSuccessful)
     Sessions->ClearOnFindSessionsCompleteDelegate_Handle(FindHandle);
     FindHandle.Reset();
 
+    if (bCancelFindPending)
+    {
+        bCancelFindPending = false;
+        ActiveSearch.Reset();
+        PendingFindCompletion = nullptr;
+        FPFOnOperationComplete Completion = PFOnline::TakeCompletion(PendingCancelFindCompletion);
+        if (Completion)
+        {
+            Completion(FPFOnlineResult::Success(EPFOnlineOperation::FindLobbies));
+        }
+        return;
+    }
+
     TArray<FPFLobbySummary> Lobbies;
     FOnlineSessionSearchResult MatchingResult;
     bool bFoundDirectLobby = false;
@@ -306,10 +331,15 @@ void FPFOnlineSteamProvider::OnFindSessionsComplete(const bool bWasSuccessful)
     }
 
     PendingJoinSearchResult = MatchingResult;
+    const uint64 AttemptId = PendingLobbyAttemptId;
     JoinHandle = Sessions->AddOnJoinSessionCompleteDelegate_Handle(
         FOnJoinSessionCompleteDelegate::CreateRaw(this, &FPFOnlineSteamProvider::OnJoinSessionComplete));
     if (!Sessions->JoinSession(0, LobbySessionName, PendingJoinSearchResult))
     {
+        if (PendingLobbyAttemptId != AttemptId || !PendingLobbyCompletion)
+        {
+            return;
+        }
         Sessions->ClearOnJoinSessionCompleteDelegate_Handle(JoinHandle);
         JoinHandle.Reset();
         FPFOnLobbyComplete Completion = PFOnline::TakeCompletion(PendingLobbyCompletion);
@@ -509,6 +539,13 @@ void FPFOnlineSteamProvider::OnInviteAccepted(
                 EPFOnlineOperation::JoinLobby, EPFOnlineError::OperationAlreadyActive), {});
         return;
     }
+    if (!InviteAdmissionHandler || !InviteAdmissionHandler())
+    {
+        InviteAcceptedHandler(
+            FPFOnlineResult::Failure(
+                EPFOnlineOperation::JoinLobby, EPFOnlineError::OperationAlreadyActive), {});
+        return;
+    }
     if (!bWasSuccessful || !InviteResult.IsValid())
     {
         InviteAcceptedHandler(
@@ -527,11 +564,17 @@ void FPFOnlineSteamProvider::OnInviteAccepted(
 
     PendingJoinSearchResult = InviteResult;
     PendingLobbyCompletion = InviteAcceptedHandler;
+    const uint64 AttemptId = ++LobbyAttemptId;
+    PendingLobbyAttemptId = AttemptId;
     bJoiningFromInvite = true;
     JoinHandle = Sessions->AddOnJoinSessionCompleteDelegate_Handle(
         FOnJoinSessionCompleteDelegate::CreateRaw(this, &FPFOnlineSteamProvider::OnJoinSessionComplete));
     if (!Sessions->JoinSession(0, LobbySessionName, PendingJoinSearchResult))
     {
+        if (PendingLobbyAttemptId != AttemptId || !PendingLobbyCompletion)
+        {
+            return;
+        }
         Sessions->ClearOnJoinSessionCompleteDelegate_Handle(JoinHandle);
         JoinHandle.Reset();
         FPFOnLobbyComplete Completion = PFOnline::TakeCompletion(PendingLobbyCompletion);
@@ -560,11 +603,39 @@ void FPFOnlineSteamProvider::ObserveNamedLobby()
     {
         bHasObservedMatchState = false;
         ObservedMembers.Reset();
+        ObservedLobby = {};
         return;
     }
 
+    FOnlineSessionSettings EffectiveSettings = Session->SessionSettings;
+    ISteamMatchmaking* Matchmaking = SteamMatchmaking();
+    const uint64 LobbyIdValue = FCString::Strtoui64(*Session->GetSessionIdStr(), nullptr, 10);
+    const CSteamID SteamLobbyId(LobbyIdValue);
+    if (Matchmaking && SteamLobbyId.IsValid())
+    {
+        const auto ReadLobbyString = [Matchmaking, SteamLobbyId](const FName Key)
+        {
+            return FString(UTF8_TO_TCHAR(Matchmaking->GetLobbyData(
+                SteamLobbyId, TCHAR_TO_UTF8(*Key.ToString()))));
+        };
+        const FString MatchStateText = ReadLobbyString(PFOnline::MatchStateKey);
+        const FString JoinableText = ReadLobbyString(PFOnline::JoinableKey);
+        if (!MatchStateText.IsEmpty())
+        {
+            EffectiveSettings.Set(
+                PFOnline::MatchStateKey, FCString::Atoi(*MatchStateText),
+                EOnlineDataAdvertisementType::ViaOnlineService);
+        }
+        if (!JoinableText.IsEmpty())
+        {
+            EffectiveSettings.Set(
+                PFOnline::JoinableKey, JoinableText.ToBool(),
+                EOnlineDataAdvertisementType::ViaOnlineService);
+        }
+    }
+
     int32 MatchState = static_cast<int32>(EPFLobbyMatchState::Waiting);
-    Session->SessionSettings.Get(PFOnline::MatchStateKey, MatchState);
+    EffectiveSettings.Get(PFOnline::MatchStateKey, MatchState);
     const EPFLobbyMatchState CurrentState = static_cast<EPFLobbyMatchState>(FMath::Clamp(
         MatchState,
         static_cast<int32>(EPFLobbyMatchState::Waiting),
@@ -582,22 +653,37 @@ void FPFOnlineSteamProvider::ObserveNamedLobby()
         Member.Value = PlayerId->ToString();
         if (Member.IsValid() && !Members.Contains(Member)) Members.Add(MoveTemp(Member));
     };
-    if (Session->OwningUserId.IsValid()) AddMember(Session->OwningUserId.ToSharedRef());
-    for (const FUniqueNetIdRef& PlayerId : Session->RegisteredPlayers) AddMember(PlayerId);
+    if (Matchmaking && SteamLobbyId.IsValid())
+    {
+        const int32 MemberCount = Matchmaking->GetNumLobbyMembers(SteamLobbyId);
+        for (int32 Index = 0; Index < MemberCount; ++Index)
+        {
+            FPFUserId Member;
+            Member.Value = LexToString(Matchmaking->GetLobbyMemberByIndex(SteamLobbyId, Index).ConvertToUint64());
+            if (Member.IsValid() && !Members.Contains(Member)) Members.Add(MoveTemp(Member));
+        }
+    }
+    else
+    {
+        if (Session->OwningUserId.IsValid()) AddMember(Session->OwningUserId.ToSharedRef());
+        for (const FUniqueNetIdRef& PlayerId : Session->RegisteredPlayers) AddMember(PlayerId);
+    }
 
-    if (LobbyObservedHandler && Members != ObservedMembers)
+    const FPFLobbySummary CurrentLobby = PFOnline::MapLobby(
+        Session->GetSessionIdStr(),
+        Session->OwningUserId.IsValid() ? Session->OwningUserId->ToString() : FString(),
+        Session->OwningUserName,
+        Members.Num(),
+        EffectiveSettings);
+    const bool bLobbyChanged = !(CurrentLobby.LobbyId == ObservedLobby.LobbyId)
+        || CurrentLobby.MatchState != ObservedLobby.MatchState
+        || CurrentLobby.bJoinable != ObservedLobby.bJoinable
+        || CurrentLobby.CurrentMembers != ObservedLobby.CurrentMembers;
+    if (LobbyObservedHandler && (Members != ObservedMembers || bLobbyChanged))
     {
         ObservedMembers = Members;
-        const int32 MaximumMembers = Session->SessionSettings.NumPublicConnections
-            + Session->SessionSettings.NumPrivateConnections;
-        LobbyObservedHandler(
-            PFOnline::MapLobby(
-                Session->GetSessionIdStr(),
-                Session->OwningUserId.IsValid() ? Session->OwningUserId->ToString() : FString(),
-                Session->OwningUserName,
-                Members.Num(),
-                Session->SessionSettings),
-            Members);
+        ObservedLobby = CurrentLobby;
+        LobbyObservedHandler(CurrentLobby, Members);
     }
 
     if (PFOnline::ShouldRequestConnection(PreviousState, CurrentState, IsLobbyOwner())

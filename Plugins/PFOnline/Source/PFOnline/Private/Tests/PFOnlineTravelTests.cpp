@@ -80,6 +80,7 @@ bool FPFOnlineStartListenMatchTest::RunTest(const FString& Parameters)
     UPFOnlineSubsystem* Subsystem = CreateTravelTestSubsystem(State, true, TravelUrls);
 
     const FPFOnlineResult Result = Subsystem->StartListenMatch(TEXT("/Game/Maps/Match"), TEXT("Mode=Coop"));
+    FPFOnlineSubsystemTestAccessor::CompletePendingHostTravel(*Subsystem);
 
     TestTrue(TEXT("Start request is accepted"), Result.bSuccess);
     TestEqual(TEXT("Lobby closes before travel"), State->JoinabilityChanges, TArray<bool>({ false }));
@@ -127,11 +128,13 @@ bool FPFOnlineReturnToLobbyTest::RunTest(const FString& Parameters)
     TArray<FString> TravelUrls;
     UPFOnlineSubsystem* Subsystem = CreateTravelTestSubsystem(State, true, TravelUrls);
     Subsystem->StartListenMatch(TEXT("/Game/Maps/Match"), FString());
+    FPFOnlineSubsystemTestAccessor::CompletePendingHostTravel(*Subsystem);
     State->JoinabilityChanges.Reset();
     State->MatchStateChanges.Reset();
     TravelUrls.Reset();
 
     const FPFOnlineResult Result = Subsystem->ReturnToLobby(TEXT("/Game/Maps/Lobby"));
+    FPFOnlineSubsystemTestAccessor::CompletePendingHostTravel(*Subsystem);
 
     TestTrue(TEXT("Return request is accepted"), Result.bSuccess);
     TestEqual(TEXT("Lobby moves through Returning and Waiting"), State->MatchStateChanges,
@@ -141,6 +144,31 @@ bool FPFOnlineReturnToLobbyTest::RunTest(const FString& Parameters)
         TArray<FString>({ TEXT("/Game/Maps/Lobby?listen") }));
     TestEqual(TEXT("Lobby identity is retained"),
         Subsystem->GetCurrentLobby().LobbyId.Value, FString(TEXT("109775241012345678")));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FPFOnlineTravelSourceStateTest,
+    "PFOnline.Travel.RequiresLegalSourceState",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FPFOnlineTravelSourceStateTest::RunTest(const FString& Parameters)
+{
+    TSharedRef<FPFOnlineTravelFakeState> State = MakeShared<FPFOnlineTravelFakeState>();
+    TArray<FString> TravelUrls;
+    UPFOnlineSubsystem* Subsystem = CreateTravelTestSubsystem(State, true, TravelUrls);
+    FPFLobbySummary Lobby = Subsystem->GetCurrentLobby();
+    Lobby.MatchState = EPFLobbyMatchState::InGame;
+    FPFOnlineSubsystemTestAccessor::SetCurrentLobby(*Subsystem, Lobby);
+    TestEqual(TEXT("A running match cannot be started again"),
+        Subsystem->StartListenMatch(TEXT("/Game/Maps/Match"), {}).Error,
+        EPFOnlineError::InvalidRequest);
+
+    Lobby.MatchState = EPFLobbyMatchState::Waiting;
+    FPFOnlineSubsystemTestAccessor::SetCurrentLobby(*Subsystem, Lobby);
+    TestEqual(TEXT("Waiting cannot bypass match return"),
+        Subsystem->ReturnToLobby(TEXT("/Game/Maps/Lobby")).Error,
+        EPFOnlineError::InvalidRequest);
     return true;
 }
 

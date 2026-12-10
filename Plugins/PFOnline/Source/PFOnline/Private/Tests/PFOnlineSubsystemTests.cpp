@@ -19,6 +19,7 @@ struct FPFOnlineFakeState
     FPFOnFindLobbiesComplete PendingFind;
     FPFOnLobbyComplete PendingJoin;
     FPFOnOperationComplete PendingLeave;
+    FPFOnOperationComplete PendingCancelFind;
 };
 
 class FPFOnlineFakeProvider final : public IPFOnlineProvider
@@ -42,9 +43,10 @@ public:
         return true;
     }
 
-    virtual bool CancelFindLobbies() override
+    virtual bool CancelFindLobbies(FPFOnOperationComplete Completion) override
     {
         ++State->CancelFindCalls;
+        State->PendingCancelFind = MoveTemp(Completion);
         return true;
     }
 
@@ -158,13 +160,17 @@ bool FPFOnlineSubsystemCancelSearchTest::RunTest(const FString& Parameters)
     FPFOnFindLobbiesComplete LateCompletion = Fake->PendingFind;
 
     const FPFOnlineResult CancelResult = Subsystem->CancelFindLobbies();
-    const FPFOnlineResult NextSearch = Subsystem->FindLobbies(FPFLobbySearchRequest());
+    const FPFOnlineResult SearchWhileDraining = Subsystem->FindLobbies(FPFLobbySearchRequest());
     LateCompletion(FPFOnlineResult::Success(EPFOnlineOperation::FindLobbies), {});
+    TestEqual(TEXT("A replacement search waits for cancellation to drain"),
+        SearchWhileDraining.Error, EPFOnlineError::OperationAlreadyActive);
+    Fake->PendingCancelFind(FPFOnlineResult::Success(EPFOnlineOperation::FindLobbies));
+    const FPFOnlineResult NextSearch = Subsystem->FindLobbies(FPFLobbySearchRequest());
 
     TestTrue(TEXT("Cancellation succeeds"), CancelResult.bSuccess);
     TestEqual(TEXT("Provider cancellation runs once"), Fake->CancelFindCalls, 1);
     TestTrue(TEXT("A new search may start immediately"), NextSearch.bSuccess);
-    TestEqual(TEXT("Late completion does not finish the new search"),
+    TestEqual(TEXT("The replacement search remains active"),
         FPFOnlineSubsystemTestAccessor::GetActiveOperation(*Subsystem),
         EPFOnlineOperation::FindLobbies);
     return true;

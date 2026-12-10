@@ -37,4 +37,9 @@ public:
         return Subsystem.ActiveOperation;
     }
 
+    static void CompletePendingHostTravel(UPFOnlineSubsystem& Subsystem)
+    {
+        Subsystem.CompletePendingHostTravel();
+    }
+
 };

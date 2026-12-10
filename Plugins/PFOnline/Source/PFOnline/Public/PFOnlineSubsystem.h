@@ -7,6 +7,7 @@
 
 class IPFOnlineProvider;
 class FPFOnlineSubsystemTestAccessor;
+class UWorld;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FPFOnlineResultEvent, FPFOnlineResult, Result);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(
@@ -110,6 +111,8 @@ private:
         EPFOnlineOperation Operation,
         EPFLobbyMatchState FinalState,
         const FPFOnlineResult& Result);
+    void OnPostLoadMap(UWorld* LoadedWorld);
+    void CompletePendingHostTravel();
 
     TSharedPtr<IPFOnlineProvider> Provider;
     EPFOnlineServiceState ServiceState = EPFOnlineServiceState::Unavailable;
@@ -120,4 +123,7 @@ private:
     uint32 OperationGeneration = 0;
     bool bAcceptCallbacks = false;
     TFunction<bool(const FString&, bool)> TravelExecutor;
+    FDelegateHandle PostLoadMapHandle;
+    EPFOnlineOperation PendingHostTravelOperation = EPFOnlineOperation::None;
+    uint32 PendingHostTravelGeneration = 0;
 };
