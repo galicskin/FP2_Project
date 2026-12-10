@@ -534,9 +534,6 @@ void FPFOnlineSteamProvider::OnInviteAccepted(
     if (!PFOnline::CanAcceptInvite(
         !!PendingLobbyCompletion, !!PendingFindCompletion, !!PendingOperationCompletion))
     {
-        InviteAcceptedHandler(
-            FPFOnlineResult::Failure(
-                EPFOnlineOperation::JoinLobby, EPFOnlineError::OperationAlreadyActive), {});
         return;
     }
     if (!InviteAdmissionHandler || !InviteAdmissionHandler())

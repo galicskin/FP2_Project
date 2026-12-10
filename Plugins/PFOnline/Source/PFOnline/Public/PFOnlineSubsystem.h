@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Subsystems/GameInstanceSubsystem.h"
+#include "Containers/Ticker.h"
 #include "PFOnlineTypes.h"
 #include "PFOnlineSubsystem.generated.h"
 
@@ -114,6 +115,7 @@ private:
     void OnPostLoadMap(UWorld* LoadedWorld);
     void CompletePendingHostTravel();
     void HandlePendingTravelFailure();
+    bool PollClientConnection(float DeltaSeconds);
 
     TSharedPtr<IPFOnlineProvider> Provider;
     EPFOnlineServiceState ServiceState = EPFOnlineServiceState::Unavailable;
@@ -129,6 +131,7 @@ private:
     FDelegateHandle PostLoadMapHandle;
     FDelegateHandle TravelFailureHandle;
     FDelegateHandle NetworkFailureHandle;
+    FTSTicker::FDelegateHandle ClientConnectionTickerHandle;
     EPFOnlineOperation PendingHostTravelOperation = EPFOnlineOperation::None;
     uint32 PendingHostTravelGeneration = 0;
     FString PendingHostDestination;

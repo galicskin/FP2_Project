@@ -4,9 +4,11 @@
 #include "PFOnlineSteamProvider.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
+#include "Engine/NetConnection.h"
 #include "GameFramework/PlayerController.h"
 #include "OnlineSubsystem.h"
 #include "Misc/PackageName.h"
+#include "Containers/Ticker.h"
 #include "UObject/UObjectGlobals.h"
 
 void UPFOnlineSubsystem::Initialize(FSubsystemCollectionBase& Collection)
@@ -35,14 +37,17 @@ void UPFOnlineSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     if (GEngine)
     {
         TravelFailureHandle = GEngine->OnTravelFailure().AddWeakLambda(
-            this, [this](UWorld*, ETravelFailure::Type, const FString&)
+            this, [this](UWorld* World, ETravelFailure::Type, const FString&)
             {
-                HandlePendingTravelFailure();
+                if (World == GetWorld()) HandlePendingTravelFailure();
             });
         NetworkFailureHandle = GEngine->OnNetworkFailure().AddWeakLambda(
-            this, [this](UWorld*, UNetDriver*, ENetworkFailure::Type, const FString&)
+            this, [this](UWorld* World, UNetDriver* Driver, ENetworkFailure::Type, const FString&)
             {
-                HandlePendingTravelFailure();
+                if (World == GetWorld() && (!Driver || Driver == World->GetNetDriver()))
+                {
+                    HandlePendingTravelFailure();
+                }
             });
     }
     InstallProvider(MakeShared<FPFOnlineSteamProvider>(IOnlineSubsystem::Get(FName(TEXT("Steam")))));
@@ -64,6 +69,11 @@ void UPFOnlineSubsystem::Deinitialize()
     {
         GEngine->OnNetworkFailure().Remove(NetworkFailureHandle);
         NetworkFailureHandle.Reset();
+    }
+    if (ClientConnectionTickerHandle.IsValid())
+    {
+        FTSTicker::GetCoreTicker().RemoveTicker(ClientConnectionTickerHandle);
+        ClientConnectionTickerHandle.Reset();
     }
     ResetProvider();
     Super::Deinitialize();
@@ -124,6 +134,9 @@ void UPFOnlineSubsystem::InstallProvider(TSharedPtr<IPFOnlineProvider> InProvide
                 if (bTravelStarted)
                 {
                     WeakThis->bClientTravelPending = true;
+                    WeakThis->ClientConnectionTickerHandle = FTSTicker::GetCoreTicker().AddTicker(
+                        FTickerDelegate::CreateUObject(
+                            WeakThis.Get(), &UPFOnlineSubsystem::PollClientConnection));
                     return;
                 }
                 const FPFOnlineResult Result = FPFOnlineResult::Failure(
@@ -492,7 +505,8 @@ FPFOnlineResult UPFOnlineSubsystem::StartListenMatch(const FString& MapPath, con
 
                     WeakThis->PendingHostTravelOperation = EPFOnlineOperation::StartListenMatch;
                     WeakThis->PendingHostTravelGeneration = Generation;
-                    WeakThis->PendingHostDestination = FPackageName::GetShortName(MapPath);
+                    WeakThis->PendingHostDestination =
+                        FPackageName::ObjectPathToPackageName(MapPath);
                 });
             if (!bStateStarted)
             {
@@ -564,7 +578,7 @@ FPFOnlineResult UPFOnlineSubsystem::ReturnToLobby(const FString& MapPath)
             WeakThis->CurrentLobby.MatchState = EPFLobbyMatchState::Returning;
             WeakThis->PendingHostTravelOperation = EPFOnlineOperation::ReturnToLobby;
             WeakThis->PendingHostTravelGeneration = Generation;
-            WeakThis->PendingHostDestination = FPackageName::GetShortName(MapPath);
+            WeakThis->PendingHostDestination = FPackageName::ObjectPathToPackageName(MapPath);
         }))
     {
         ActiveOperation = EPFOnlineOperation::None;
@@ -615,14 +629,10 @@ void UPFOnlineSubsystem::OnPostLoadMap(UWorld* LoadedWorld)
 {
     if (LoadedWorld && LoadedWorld == GetWorld())
     {
-        if (bClientTravelPending && LoadedWorld->GetNetMode() == NM_Client)
-        {
-            bClientTravelPending = false;
-            OnConnectionStateChanged.Broadcast(
-                FPFOnlineResult::Success(EPFOnlineOperation::StartListenMatch));
-        }
+        const FString LoadedPackage = UWorld::RemovePIEPrefix(
+            LoadedWorld->GetPackage()->GetName());
         if (PendingHostTravelOperation != EPFOnlineOperation::None
-            && LoadedWorld->GetMapName().EndsWith(PendingHostDestination))
+            && LoadedPackage == PendingHostDestination)
         {
             if (LoadedWorld->GetNetMode() == NM_ListenServer)
             {
@@ -711,6 +721,11 @@ void UPFOnlineSubsystem::HandlePendingTravelFailure()
     if (bClientTravelPending)
     {
         bClientTravelPending = false;
+        if (ClientConnectionTickerHandle.IsValid())
+        {
+            FTSTicker::GetCoreTicker().RemoveTicker(ClientConnectionTickerHandle);
+            ClientConnectionTickerHandle.Reset();
+        }
         const FPFOnlineResult Result = FPFOnlineResult::Failure(
             EPFOnlineOperation::StartListenMatch, EPFOnlineError::ConnectionFailure);
         OnOnlineError.Broadcast(Result);
@@ -747,6 +762,28 @@ void UPFOnlineSubsystem::HandlePendingTravelFailure()
                     EPFOnlineOperation::ReturnToLobby, EPFOnlineError::UnknownProviderFailure));
         }
     }
+}
+
+bool UPFOnlineSubsystem::PollClientConnection(const float DeltaSeconds)
+{
+    if (!bClientTravelPending)
+    {
+        ClientConnectionTickerHandle.Reset();
+        return false;
+    }
+    UWorld* World = GetWorld();
+    APlayerController* PlayerController = World ? World->GetFirstPlayerController() : nullptr;
+    UNetConnection* Connection = PlayerController ? PlayerController->GetNetConnection() : nullptr;
+    if (!Connection || Connection->GetConnectionState() != USOCK_Open)
+    {
+        return true;
+    }
+
+    bClientTravelPending = false;
+    ClientConnectionTickerHandle.Reset();
+    OnConnectionStateChanged.Broadcast(
+        FPFOnlineResult::Success(EPFOnlineOperation::StartListenMatch));
+    return false;
 }
 
 void UPFOnlineSubsystem::RestoreWaitingAfterTravelFailure(const uint32 CallbackGeneration)
