@@ -601,9 +601,19 @@ void FPFOnlineSteamProvider::ObserveNamedLobby()
         : nullptr;
     if (!Session)
     {
+        if (LobbyObservedHandler && ObservedLobby.LobbyId.IsValid())
+        {
+            LobbyObservedHandler({}, {});
+        }
         bHasObservedMatchState = false;
         ObservedMembers.Reset();
         ObservedLobby = {};
+        return;
+    }
+
+    FPFLobbyId ConfirmedLobbyId;
+    if (!FPFLobbyId::TryParseSteamLobbyId(Session->GetSessionIdStr(), ConfirmedLobbyId))
+    {
         return;
     }
 
@@ -618,8 +628,10 @@ void FPFOnlineSteamProvider::ObserveNamedLobby()
             return FString(UTF8_TO_TCHAR(Matchmaking->GetLobbyData(
                 SteamLobbyId, TCHAR_TO_UTF8(*Key.ToString()))));
         };
-        const FString MatchStateText = ReadLobbyString(PFOnline::MatchStateKey);
-        const FString JoinableText = ReadLobbyString(PFOnline::JoinableKey);
+        const FString MatchStateText = ReadLobbyString(
+            FName(*(PFOnline::MatchStateKey.ToString() + TEXT("_i"))));
+        const FString JoinableText = ReadLobbyString(
+            FName(*(PFOnline::JoinableKey.ToString() + TEXT("_b"))));
         if (!MatchStateText.IsEmpty())
         {
             EffectiveSettings.Set(
@@ -693,6 +705,10 @@ void FPFOnlineSteamProvider::ObserveNamedLobby()
         if (Sessions->GetResolvedConnectString(LobbySessionName, ConnectString) && !ConnectString.IsEmpty())
         {
             ConnectRequestedHandler(ConnectString);
+        }
+        else
+        {
+            ConnectRequestedHandler(FString());
         }
     }
 }

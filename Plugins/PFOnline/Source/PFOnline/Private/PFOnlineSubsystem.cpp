@@ -6,6 +6,7 @@
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "OnlineSubsystem.h"
+#include "Misc/PackageName.h"
 #include "UObject/UObjectGlobals.h"
 
 void UPFOnlineSubsystem::Initialize(FSubsystemCollectionBase& Collection)
@@ -31,6 +32,19 @@ void UPFOnlineSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     };
     PostLoadMapHandle = FCoreUObjectDelegates::PostLoadMapWithWorld.AddUObject(
         this, &UPFOnlineSubsystem::OnPostLoadMap);
+    if (GEngine)
+    {
+        TravelFailureHandle = GEngine->OnTravelFailure().AddWeakLambda(
+            this, [this](UWorld*, ETravelFailure::Type, const FString&)
+            {
+                HandlePendingTravelFailure();
+            });
+        NetworkFailureHandle = GEngine->OnNetworkFailure().AddWeakLambda(
+            this, [this](UWorld*, UNetDriver*, ENetworkFailure::Type, const FString&)
+            {
+                HandlePendingTravelFailure();
+            });
+    }
     InstallProvider(MakeShared<FPFOnlineSteamProvider>(IOnlineSubsystem::Get(FName(TEXT("Steam")))));
 }
 
@@ -40,6 +54,16 @@ void UPFOnlineSubsystem::Deinitialize()
     {
         FCoreUObjectDelegates::PostLoadMapWithWorld.Remove(PostLoadMapHandle);
         PostLoadMapHandle.Reset();
+    }
+    if (GEngine && TravelFailureHandle.IsValid())
+    {
+        GEngine->OnTravelFailure().Remove(TravelFailureHandle);
+        TravelFailureHandle.Reset();
+    }
+    if (GEngine && NetworkFailureHandle.IsValid())
+    {
+        GEngine->OnNetworkFailure().Remove(NetworkFailureHandle);
+        NetworkFailureHandle.Reset();
     }
     ResetProvider();
     Super::Deinitialize();
@@ -65,7 +89,9 @@ void UPFOnlineSubsystem::InstallProvider(TSharedPtr<IPFOnlineProvider> InProvide
                 {
                     return false;
                 }
-                return WeakThis->BeginOperation(EPFOnlineOperation::JoinLobby).bSuccess;
+                WeakThis->bInviteJoinAdmitted =
+                    WeakThis->BeginOperation(EPFOnlineOperation::JoinLobby).bSuccess;
+                return WeakThis->bInviteJoinAdmitted;
             });
         Provider->SetInviteAcceptedHandler(
             [WeakThis = TWeakObjectPtr<UPFOnlineSubsystem>(this), Generation](
@@ -79,7 +105,11 @@ void UPFOnlineSubsystem::InstallProvider(TSharedPtr<IPFOnlineProvider> InProvide
                 {
                     WeakThis->CurrentLobby = Lobby;
                 }
-                WeakThis->CompleteOperation(EPFOnlineOperation::JoinLobby, Result);
+                if (WeakThis->bInviteJoinAdmitted)
+                {
+                    WeakThis->bInviteJoinAdmitted = false;
+                    WeakThis->CompleteOperation(EPFOnlineOperation::JoinLobby, Result);
+                }
                 WeakThis->OnInviteAccepted.Broadcast(Result, Lobby);
             });
         Provider->SetConnectRequestedHandler(
@@ -89,15 +119,16 @@ void UPFOnlineSubsystem::InstallProvider(TSharedPtr<IPFOnlineProvider> InProvide
                 {
                     return;
                 }
-                const bool bTravelStarted = WeakThis->ExecuteTravel(ConnectString, false);
-                const FPFOnlineResult Result = bTravelStarted
-                    ? FPFOnlineResult::Success(EPFOnlineOperation::StartListenMatch)
-                    : FPFOnlineResult::Failure(
-                        EPFOnlineOperation::StartListenMatch, EPFOnlineError::TravelFailure);
-                if (!bTravelStarted)
+                const bool bTravelStarted = !ConnectString.IsEmpty()
+                    && WeakThis->ExecuteTravel(ConnectString, false);
+                if (bTravelStarted)
                 {
-                    WeakThis->OnOnlineError.Broadcast(Result);
+                    WeakThis->bClientTravelPending = true;
+                    return;
                 }
+                const FPFOnlineResult Result = FPFOnlineResult::Failure(
+                    EPFOnlineOperation::StartListenMatch, EPFOnlineError::TravelFailure);
+                WeakThis->OnOnlineError.Broadcast(Result);
                 WeakThis->OnConnectionStateChanged.Broadcast(Result);
             });
         Provider->SetLobbyObservedHandler(
@@ -120,6 +151,12 @@ void UPFOnlineSubsystem::ResetProvider()
     bAcceptCallbacks = false;
     ++LifecycleGeneration;
     ActiveOperation = EPFOnlineOperation::None;
+    bFindCancellationPending = false;
+    bInviteJoinAdmitted = false;
+    PendingHostTravelOperation = EPFOnlineOperation::None;
+    PendingHostTravelGeneration = 0;
+    PendingHostDestination.Reset();
+    bClientTravelPending = false;
     ServiceState = EPFOnlineServiceState::Unavailable;
 
     if (Provider)
@@ -423,7 +460,7 @@ FPFOnlineResult UPFOnlineSubsystem::StartListenMatch(const FString& MapPath, con
         + (Options.IsEmpty() ? FString() : TEXT("?") + Options);
 
     const bool bStarted = Provider->SetLobbyJoinable(false,
-        [WeakThis = TWeakObjectPtr<UPFOnlineSubsystem>(this), Generation, TravelUrl](const FPFOnlineResult& JoinableResult)
+        [WeakThis = TWeakObjectPtr<UPFOnlineSubsystem>(this), Generation, TravelUrl, MapPath](const FPFOnlineResult& JoinableResult)
         {
             if (!WeakThis.IsValid() || !WeakThis->AcceptsCallback(Generation)) return;
             if (!JoinableResult.bSuccess)
@@ -438,7 +475,7 @@ FPFOnlineResult UPFOnlineSubsystem::StartListenMatch(const FString& MapPath, con
 
             const bool bStateStarted = WeakThis->Provider->SetMatchState(
                 EPFLobbyMatchState::Starting,
-                [WeakThis, Generation, TravelUrl](const FPFOnlineResult& StartingResult)
+                [WeakThis, Generation, TravelUrl, MapPath](const FPFOnlineResult& StartingResult)
                 {
                     if (!WeakThis.IsValid() || !WeakThis->AcceptsCallback(Generation)) return;
                     if (!StartingResult.bSuccess)
@@ -455,6 +492,7 @@ FPFOnlineResult UPFOnlineSubsystem::StartListenMatch(const FString& MapPath, con
 
                     WeakThis->PendingHostTravelOperation = EPFOnlineOperation::StartListenMatch;
                     WeakThis->PendingHostTravelGeneration = Generation;
+                    WeakThis->PendingHostDestination = FPackageName::GetShortName(MapPath);
                 });
             if (!bStateStarted)
             {
@@ -484,10 +522,10 @@ FPFOnlineResult UPFOnlineSubsystem::ReturnToLobby(const FString& MapPath)
     const FString TravelUrl = MapPath + TEXT("?listen");
 
     if (!Provider->SetMatchState(EPFLobbyMatchState::Returning,
-        [WeakThis = TWeakObjectPtr<UPFOnlineSubsystem>(this), Generation, TravelUrl](const FPFOnlineResult& ReturningResult)
+        [WeakThis = TWeakObjectPtr<UPFOnlineSubsystem>(this), Generation, TravelUrl, MapPath](const FPFOnlineResult& ReturningResult)
         {
             if (!WeakThis.IsValid() || !WeakThis->AcceptsCallback(Generation)) return;
-            if (!ReturningResult.bSuccess || !WeakThis->ExecuteTravel(TravelUrl, true))
+            if (!ReturningResult.bSuccess)
             {
                 WeakThis->FinishTravelOperation(
                     EPFOnlineOperation::ReturnToLobby,
@@ -495,9 +533,38 @@ FPFOnlineResult UPFOnlineSubsystem::ReturnToLobby(const FString& MapPath)
                     FPFOnlineResult::Failure(EPFOnlineOperation::ReturnToLobby, EPFOnlineError::TravelFailure));
                 return;
             }
+            if (!WeakThis->ExecuteTravel(TravelUrl, true))
+            {
+                if (!WeakThis->Provider->SetMatchState(
+                    EPFLobbyMatchState::InGame,
+                    [WeakThis, Generation](const FPFOnlineResult& RollbackResult)
+                    {
+                        if (!WeakThis.IsValid() || !WeakThis->AcceptsCallback(Generation)) return;
+                        WeakThis->FinishTravelOperation(
+                            EPFOnlineOperation::ReturnToLobby,
+                            RollbackResult.bSuccess
+                                ? EPFLobbyMatchState::InGame
+                                : EPFLobbyMatchState::Returning,
+                            FPFOnlineResult::Failure(
+                                EPFOnlineOperation::ReturnToLobby,
+                                RollbackResult.bSuccess
+                                    ? EPFOnlineError::TravelFailure
+                                    : RollbackResult.Error));
+                    }))
+                {
+                    WeakThis->FinishTravelOperation(
+                        EPFOnlineOperation::ReturnToLobby,
+                        EPFLobbyMatchState::Returning,
+                        FPFOnlineResult::Failure(
+                            EPFOnlineOperation::ReturnToLobby,
+                            EPFOnlineError::UnknownProviderFailure));
+                }
+                return;
+            }
             WeakThis->CurrentLobby.MatchState = EPFLobbyMatchState::Returning;
             WeakThis->PendingHostTravelOperation = EPFOnlineOperation::ReturnToLobby;
             WeakThis->PendingHostTravelGeneration = Generation;
+            WeakThis->PendingHostDestination = FPackageName::GetShortName(MapPath);
         }))
     {
         ActiveOperation = EPFOnlineOperation::None;
@@ -508,13 +575,15 @@ FPFOnlineResult UPFOnlineSubsystem::ReturnToLobby(const FString& MapPath)
 
 FPFOnlineResult UPFOnlineSubsystem::CancelFindLobbies()
 {
-    if (!Provider || ActiveOperation != EPFOnlineOperation::FindLobbies)
+    if (!Provider || ActiveOperation != EPFOnlineOperation::FindLobbies
+        || bFindCancellationPending)
     {
         return FPFOnlineResult::Failure(
             EPFOnlineOperation::FindLobbies, EPFOnlineError::InvalidRequest);
     }
     const uint32 Generation = LifecycleGeneration;
     const uint32 SearchGeneration = ++OperationGeneration;
+    bFindCancellationPending = true;
     if (!Provider->CancelFindLobbies(
         [WeakThis = TWeakObjectPtr<UPFOnlineSubsystem>(this), Generation, SearchGeneration](
             const FPFOnlineResult& Result)
@@ -524,10 +593,13 @@ FPFOnlineResult UPFOnlineSubsystem::CancelFindLobbies()
             {
                 return;
             }
+            WeakThis->bFindCancellationPending = false;
             WeakThis->CompleteOperation(EPFOnlineOperation::FindLobbies, Result);
             WeakThis->OnLobbySearchCompleted.Broadcast(Result, {});
         }))
     {
+        bFindCancellationPending = false;
+        --OperationGeneration;
         return FPFOnlineResult::Failure(
             EPFOnlineOperation::FindLobbies, EPFOnlineError::UnknownProviderFailure);
     }
@@ -543,7 +615,24 @@ void UPFOnlineSubsystem::OnPostLoadMap(UWorld* LoadedWorld)
 {
     if (LoadedWorld && LoadedWorld == GetWorld())
     {
-        CompletePendingHostTravel();
+        if (bClientTravelPending && LoadedWorld->GetNetMode() == NM_Client)
+        {
+            bClientTravelPending = false;
+            OnConnectionStateChanged.Broadcast(
+                FPFOnlineResult::Success(EPFOnlineOperation::StartListenMatch));
+        }
+        if (PendingHostTravelOperation != EPFOnlineOperation::None
+            && LoadedWorld->GetMapName().EndsWith(PendingHostDestination))
+        {
+            if (LoadedWorld->GetNetMode() == NM_ListenServer)
+            {
+                CompletePendingHostTravel();
+            }
+            else
+            {
+                HandlePendingTravelFailure();
+            }
+        }
     }
 }
 
@@ -553,6 +642,7 @@ void UPFOnlineSubsystem::CompletePendingHostTravel()
     const uint32 Generation = PendingHostTravelGeneration;
     PendingHostTravelOperation = EPFOnlineOperation::None;
     PendingHostTravelGeneration = 0;
+    PendingHostDestination.Reset();
     if (Operation == EPFOnlineOperation::None || !AcceptsCallback(Generation)) return;
 
     if (Operation == EPFOnlineOperation::StartListenMatch)
@@ -613,6 +703,49 @@ void UPFOnlineSubsystem::CompletePendingHostTravel()
             EPFLobbyMatchState::Returning,
             FPFOnlineResult::Failure(
                 EPFOnlineOperation::ReturnToLobby, EPFOnlineError::UnknownProviderFailure));
+    }
+}
+
+void UPFOnlineSubsystem::HandlePendingTravelFailure()
+{
+    if (bClientTravelPending)
+    {
+        bClientTravelPending = false;
+        const FPFOnlineResult Result = FPFOnlineResult::Failure(
+            EPFOnlineOperation::StartListenMatch, EPFOnlineError::ConnectionFailure);
+        OnOnlineError.Broadcast(Result);
+        OnConnectionStateChanged.Broadcast(Result);
+    }
+
+    const EPFOnlineOperation Operation = PendingHostTravelOperation;
+    const uint32 Generation = PendingHostTravelGeneration;
+    PendingHostTravelOperation = EPFOnlineOperation::None;
+    PendingHostTravelGeneration = 0;
+    PendingHostDestination.Reset();
+    if (Operation == EPFOnlineOperation::StartListenMatch)
+    {
+        RestoreWaitingAfterTravelFailure(Generation);
+    }
+    else if (Operation == EPFOnlineOperation::ReturnToLobby && AcceptsCallback(Generation))
+    {
+        if (!Provider->SetMatchState(EPFLobbyMatchState::InGame,
+            [WeakThis = TWeakObjectPtr<UPFOnlineSubsystem>(this), Generation](const FPFOnlineResult& Result)
+            {
+                if (!WeakThis.IsValid() || !WeakThis->AcceptsCallback(Generation)) return;
+                WeakThis->FinishTravelOperation(
+                    EPFOnlineOperation::ReturnToLobby,
+                    Result.bSuccess ? EPFLobbyMatchState::InGame : EPFLobbyMatchState::Returning,
+                    FPFOnlineResult::Failure(
+                        EPFOnlineOperation::ReturnToLobby,
+                        Result.bSuccess ? EPFOnlineError::TravelFailure : Result.Error));
+            }))
+        {
+            FinishTravelOperation(
+                EPFOnlineOperation::ReturnToLobby,
+                EPFLobbyMatchState::Returning,
+                FPFOnlineResult::Failure(
+                    EPFOnlineOperation::ReturnToLobby, EPFOnlineError::UnknownProviderFailure));
+        }
     }
 }
 

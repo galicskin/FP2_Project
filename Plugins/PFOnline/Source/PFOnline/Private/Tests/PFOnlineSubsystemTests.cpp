@@ -20,6 +20,8 @@ struct FPFOnlineFakeState
     FPFOnLobbyComplete PendingJoin;
     FPFOnOperationComplete PendingLeave;
     FPFOnOperationComplete PendingCancelFind;
+    FPFOnLobbyComplete InviteAccepted;
+    FPFOnInviteAdmission InviteAdmission;
 };
 
 class FPFOnlineFakeProvider final : public IPFOnlineProvider
@@ -33,6 +35,14 @@ public:
     virtual bool IsAvailable() const override { return bAvailable; }
     virtual bool IsLobbyOwner() const override { return State->bOwner; }
     virtual void Shutdown() override { ++State->ShutdownCount; }
+    virtual void SetInviteAcceptedHandler(FPFOnLobbyComplete Handler) override
+    {
+        State->InviteAccepted = MoveTemp(Handler);
+    }
+    virtual void SetInviteAdmissionHandler(FPFOnInviteAdmission Handler) override
+    {
+        State->InviteAdmission = MoveTemp(Handler);
+    }
 
     virtual bool FindLobbies(
         const FPFLobbySearchRequest& Request,
@@ -46,6 +56,7 @@ public:
     virtual bool CancelFindLobbies(FPFOnOperationComplete Completion) override
     {
         ++State->CancelFindCalls;
+        if (State->PendingCancelFind) return false;
         State->PendingCancelFind = MoveTemp(Completion);
         return true;
     }
@@ -160,6 +171,7 @@ bool FPFOnlineSubsystemCancelSearchTest::RunTest(const FString& Parameters)
     FPFOnFindLobbiesComplete LateCompletion = Fake->PendingFind;
 
     const FPFOnlineResult CancelResult = Subsystem->CancelFindLobbies();
+    const FPFOnlineResult DuplicateCancel = Subsystem->CancelFindLobbies();
     const FPFOnlineResult SearchWhileDraining = Subsystem->FindLobbies(FPFLobbySearchRequest());
     LateCompletion(FPFOnlineResult::Success(EPFOnlineOperation::FindLobbies), {});
     TestEqual(TEXT("A replacement search waits for cancellation to drain"),
@@ -168,11 +180,38 @@ bool FPFOnlineSubsystemCancelSearchTest::RunTest(const FString& Parameters)
     const FPFOnlineResult NextSearch = Subsystem->FindLobbies(FPFLobbySearchRequest());
 
     TestTrue(TEXT("Cancellation succeeds"), CancelResult.bSuccess);
+    TestEqual(TEXT("Duplicate cancellation is rejected"),
+        DuplicateCancel.Error, EPFOnlineError::InvalidRequest);
     TestEqual(TEXT("Provider cancellation runs once"), Fake->CancelFindCalls, 1);
     TestTrue(TEXT("A new search may start immediately"), NextSearch.bSuccess);
     TestEqual(TEXT("The replacement search remains active"),
         FPFOnlineSubsystemTestAccessor::GetActiveOperation(*Subsystem),
         EPFOnlineOperation::FindLobbies);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FPFOnlineSubsystemRejectedInviteDoesNotUnlockJoinTest,
+    "PFOnline.Subsystem.RejectedInviteDoesNotUnlockExplicitJoin",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FPFOnlineSubsystemRejectedInviteDoesNotUnlockJoinTest::RunTest(const FString& Parameters)
+{
+    UPFOnlineSubsystem* Subsystem = CreateTestSubsystem();
+    const TSharedRef<FPFOnlineFakeState> Fake = InstallFakeProvider(*Subsystem);
+    FPFLobbyId LobbyId;
+    FPFLobbyId::TryParseSteamLobbyId(TEXT("109775241012345678"), LobbyId);
+
+    TestTrue(TEXT("Explicit join starts"), Subsystem->JoinLobby(LobbyId).bSuccess);
+    Fake->InviteAccepted(
+        FPFOnlineResult::Failure(
+            EPFOnlineOperation::JoinLobby, EPFOnlineError::OperationAlreadyActive), {});
+
+    TestEqual(TEXT("Rejected invite cannot release the explicit join gate"),
+        FPFOnlineSubsystemTestAccessor::GetActiveOperation(*Subsystem),
+        EPFOnlineOperation::JoinLobby);
+    TestEqual(TEXT("Leave remains blocked while explicit join is pending"),
+        Subsystem->LeaveLobby().Error, EPFOnlineError::OperationAlreadyActive);
     return true;
 }
 

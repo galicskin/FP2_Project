@@ -41,6 +41,8 @@ Blueprint에서는 `Get Game Instance Subsystem` 노드로 `PFOnlineSubsystem`�
 
 - `CancelFindLobbies`도 비동기 요청이다. 취소 완료 이벤트가 올 때까지 새 검색은 거부된다.
 - `StartListenMatch`와 `ReturnToLobby`의 완료 이벤트는 ServerTravel 요청 직후가 아니라 목적지 맵이 실제로 로드된 뒤 발생한다.
+- Lobby Member의 연결 성공 이벤트도 `ClientTravel` 요청 직후가 아니라 클라이언트 월드가 실제로 로드된 뒤 발생한다.
+- 이동 또는 네트워크 실패가 발생하면 진행 중인 연결/호스트 이동은 실패 이벤트로 종료되고 Lobby 상태 복구를 시도한다.
 - Lobby 멤버 목록은 Steam Lobby의 실제 멤버 목록을 기준으로 갱신된다.
 
 ## 주요 이벤트

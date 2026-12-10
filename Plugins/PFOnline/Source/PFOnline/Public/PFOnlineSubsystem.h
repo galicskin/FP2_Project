@@ -113,6 +113,7 @@ private:
         const FPFOnlineResult& Result);
     void OnPostLoadMap(UWorld* LoadedWorld);
     void CompletePendingHostTravel();
+    void HandlePendingTravelFailure();
 
     TSharedPtr<IPFOnlineProvider> Provider;
     EPFOnlineServiceState ServiceState = EPFOnlineServiceState::Unavailable;
@@ -122,8 +123,14 @@ private:
     uint32 LifecycleGeneration = 0;
     uint32 OperationGeneration = 0;
     bool bAcceptCallbacks = false;
+    bool bFindCancellationPending = false;
+    bool bInviteJoinAdmitted = false;
     TFunction<bool(const FString&, bool)> TravelExecutor;
     FDelegateHandle PostLoadMapHandle;
+    FDelegateHandle TravelFailureHandle;
+    FDelegateHandle NetworkFailureHandle;
     EPFOnlineOperation PendingHostTravelOperation = EPFOnlineOperation::None;
     uint32 PendingHostTravelGeneration = 0;
+    FString PendingHostDestination;
+    bool bClientTravelPending = false;
 };
