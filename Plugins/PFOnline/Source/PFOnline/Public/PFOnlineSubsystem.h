@@ -73,6 +73,9 @@ public:
     UFUNCTION(BlueprintPure, Category = "PF Online")
     const TArray<FPFUserId>& GetLobbyMembers() const { return LobbyMembers; }
 
+    UFUNCTION(BlueprintPure, Category = "PF Online")
+    bool IsLobbyOwner() const;
+
     UPROPERTY(BlueprintAssignable, Category = "PF Online")
     FPFOnlineServiceStateEvent OnServiceStateChanged;
 

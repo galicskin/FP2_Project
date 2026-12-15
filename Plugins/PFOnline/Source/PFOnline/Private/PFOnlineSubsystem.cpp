@@ -542,6 +542,11 @@ FPFOnlineResult UPFOnlineSubsystem::StartListenMatch(const FString& MapPath, con
     return Accepted;
 }
 
+bool UPFOnlineSubsystem::IsLobbyOwner() const
+{
+    return Provider && Provider->IsLobbyOwner();
+}
+
 FPFOnlineResult UPFOnlineSubsystem::ReturnToLobby(const FString& MapPath)
 {
     if (!FPackageName::IsValidLongPackageName(MapPath) || !CurrentLobby.LobbyId.IsValid()

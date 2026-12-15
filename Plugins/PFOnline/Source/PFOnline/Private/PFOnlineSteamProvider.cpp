@@ -656,10 +656,12 @@ void FPFOnlineSteamProvider::ObserveNamedLobby()
     ObservedMatchState = CurrentState;
 
     TArray<FPFUserId> Members;
-    auto AddMember = [&Members](const FUniqueNetIdRef& PlayerId)
+    const IOnlineIdentityPtr Identity = Subsystem ? Subsystem->GetIdentityInterface() : nullptr;
+    auto AddMember = [&Members, &Identity](const FUniqueNetIdRef& PlayerId)
     {
         FPFUserId Member;
         Member.Value = PlayerId->ToString();
+        Member.DisplayName = Identity.IsValid() ? Identity->GetPlayerNickname(*PlayerId) : FString();
         if (Member.IsValid() && !Members.Contains(Member)) Members.Add(MoveTemp(Member));
     };
     if (Matchmaking && SteamLobbyId.IsValid())
@@ -667,8 +669,31 @@ void FPFOnlineSteamProvider::ObserveNamedLobby()
         const int32 MemberCount = Matchmaking->GetNumLobbyMembers(SteamLobbyId);
         for (int32 Index = 0; Index < MemberCount; ++Index)
         {
+            const CSteamID SteamMemberId = Matchmaking->GetLobbyMemberByIndex(SteamLobbyId, Index);
             FPFUserId Member;
-            Member.Value = LexToString(Matchmaking->GetLobbyMemberByIndex(SteamLobbyId, Index).ConvertToUint64());
+            Member.Value = LexToString(SteamMemberId.ConvertToUint64());
+            if (ISteamFriends* Friends = SteamFriends())
+            {
+                Friends->RequestUserInformation(SteamMemberId, true);
+                const char* PersonaName = SteamUser() && SteamMemberId == SteamUser()->GetSteamID()
+                    ? Friends->GetPersonaName()
+                    : Friends->GetFriendPersonaName(SteamMemberId);
+                if (PersonaName && PersonaName[0] != '\0')
+                {
+                    Member.DisplayName = UTF8_TO_TCHAR(PersonaName);
+                    if (Member.DisplayName == TEXT("[unknown]"))
+                    {
+                        Member.DisplayName.Reset();
+                    }
+                }
+            }
+            if (Member.DisplayName.IsEmpty() && Identity.IsValid())
+            {
+                const FUniqueNetIdPtr PlayerId = Identity->CreateUniquePlayerId(Member.Value);
+                Member.DisplayName = PlayerId.IsValid()
+                    ? Identity->GetPlayerNickname(*PlayerId)
+                    : FString();
+            }
             if (Member.IsValid() && !Members.Contains(Member)) Members.Add(MoveTemp(Member));
         }
     }
@@ -688,7 +713,13 @@ void FPFOnlineSteamProvider::ObserveNamedLobby()
         || CurrentLobby.MatchState != ObservedLobby.MatchState
         || CurrentLobby.bJoinable != ObservedLobby.bJoinable
         || CurrentLobby.CurrentMembers != ObservedLobby.CurrentMembers;
-    if (LobbyObservedHandler && (Members != ObservedMembers || bLobbyChanged))
+    bool bMemberListChanged = Members.Num() != ObservedMembers.Num();
+    for (int32 Index = 0; !bMemberListChanged && Index < Members.Num(); ++Index)
+    {
+        bMemberListChanged = Members[Index].Value != ObservedMembers[Index].Value
+            || Members[Index].DisplayName != ObservedMembers[Index].DisplayName;
+    }
+    if (LobbyObservedHandler && (bMemberListChanged || bLobbyChanged))
     {
         ObservedMembers = Members;
         ObservedLobby = CurrentLobby;

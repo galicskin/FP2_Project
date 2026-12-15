@@ -124,6 +124,9 @@ struct PFONLINE_API FPFUserId
     UPROPERTY(BlueprintReadOnly, Category = "PF Online")
     FString Value;
 
+    UPROPERTY(BlueprintReadOnly, Category = "PF Online")
+    FString DisplayName;
+
     bool IsValid() const
     {
         return !Value.IsEmpty();
