@@ -72,5 +72,19 @@ Saved/*
 Intermediate/*
 Plugins/**/Intermediate/*
 
+# Only the project runtime plugin is versioned.
+Plugins/*
+!Plugins/PFOnline/
+!Plugins/PFOnline/**
+Plugins/PFOnline/Binaries/*
+Plugins/PFOnline/Intermediate/*
+
 # Cache files for the editor to use
 DerivedDataCache/*
+
+
+.codex/
+.idea/
+Builds/
+Scripts/
+docs/
