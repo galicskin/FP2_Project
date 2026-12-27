@@ -27,11 +27,12 @@ protected:
 private:
 	void MoveForward(float Value);
 	void MoveRight(float Value);
-	void RefreshSteamIdLabel();
+	FString ResolvePlayerDisplayName() const;
+	void RefreshPlayerNameLabel();
 	void UpdateLabelFacingCamera();
 
 	UFUNCTION()
-	void OnRep_SteamId();
+	void OnRep_PlayerDisplayName();
 
 	UPROPERTY(VisibleAnywhere, Category = "Visual")
 	TObjectPtr<UStaticMeshComponent> CubeVisual;
@@ -43,8 +44,8 @@ private:
 	TObjectPtr<UCameraComponent> FollowCamera;
 
 	UPROPERTY(VisibleAnywhere, Category = "Identity")
-	TObjectPtr<UTextRenderComponent> SteamIdLabel;
+	TObjectPtr<UTextRenderComponent> PlayerNameLabel;
 
-	UPROPERTY(ReplicatedUsing = OnRep_SteamId)
-	FString SteamId;
+	UPROPERTY(ReplicatedUsing = OnRep_PlayerDisplayName)
+	FString PlayerDisplayName;
 };

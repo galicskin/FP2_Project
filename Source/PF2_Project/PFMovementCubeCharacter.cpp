@@ -12,6 +12,7 @@
 #include "GameFramework/SpringArmComponent.h"
 #include "Kismet/GameplayStatics.h"
 #include "Net/UnrealNetwork.h"
+#include "PFOnlineSubsystem.h"
 #include "UObject/ConstructorHelpers.h"
 
 APFMovementCubeCharacter::APFMovementCubeCharacter()
@@ -42,14 +43,14 @@ APFMovementCubeCharacter::APFMovementCubeCharacter()
 		CubeVisual->SetStaticMesh(CubeMesh.Object);
 	}
 
-	SteamIdLabel = CreateDefaultSubobject<UTextRenderComponent>(TEXT("SteamIdLabel"));
-	SteamIdLabel->SetupAttachment(GetCapsuleComponent());
-	SteamIdLabel->SetRelativeLocation(FVector(0.0f, 0.0f, 95.0f));
-	SteamIdLabel->SetHorizontalAlignment(EHTA_Center);
-	SteamIdLabel->SetVerticalAlignment(EVRTA_TextCenter);
-	SteamIdLabel->SetWorldSize(28.0f);
-	SteamIdLabel->SetTextRenderColor(FColor::White);
-	SteamIdLabel->SetText(FText::FromString(TEXT("Connecting...")));
+	PlayerNameLabel = CreateDefaultSubobject<UTextRenderComponent>(TEXT("PlayerNameLabel"));
+	PlayerNameLabel->SetupAttachment(GetCapsuleComponent());
+	PlayerNameLabel->SetRelativeLocation(FVector(0.0f, 0.0f, 95.0f));
+	PlayerNameLabel->SetHorizontalAlignment(EHTA_Center);
+	PlayerNameLabel->SetVerticalAlignment(EVRTA_TextCenter);
+	PlayerNameLabel->SetWorldSize(28.0f);
+	PlayerNameLabel->SetTextRenderColor(FColor::White);
+	PlayerNameLabel->SetText(FText::FromString(TEXT("Connecting...")));
 
 	CameraBoom = CreateDefaultSubobject<USpringArmComponent>(TEXT("CameraBoom"));
 	CameraBoom->SetupAttachment(GetCapsuleComponent());
@@ -82,47 +83,67 @@ void APFMovementCubeCharacter::GetLifetimeReplicatedProps(
 	TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
-	DOREPLIFETIME(APFMovementCubeCharacter, SteamId);
+	DOREPLIFETIME(APFMovementCubeCharacter, PlayerDisplayName);
 }
 
 void APFMovementCubeCharacter::PossessedBy(AController* NewController)
 {
 	Super::PossessedBy(NewController);
 
-	const APlayerState* CurrentPlayerState = GetPlayerState();
-	if (CurrentPlayerState && CurrentPlayerState->GetUniqueId().IsValid())
-	{
-		SteamId = CurrentPlayerState->GetUniqueId()->ToString();
-	}
-	else if (CurrentPlayerState)
-	{
-		SteamId = CurrentPlayerState->GetPlayerName();
-	}
-	else
-	{
-		SteamId = TEXT("Unknown Player");
-	}
-
-	RefreshSteamIdLabel();
+	PlayerDisplayName = ResolvePlayerDisplayName();
+	RefreshPlayerNameLabel();
 	ForceNetUpdate();
 }
 
-void APFMovementCubeCharacter::OnRep_SteamId()
+FString APFMovementCubeCharacter::ResolvePlayerDisplayName() const
 {
-	RefreshSteamIdLabel();
+	const APlayerState* CurrentPlayerState = GetPlayerState();
+	if (!CurrentPlayerState)
+	{
+		return TEXT("Unknown Player");
+	}
+
+	if (CurrentPlayerState->GetUniqueId().IsValid())
+	{
+		const FString PlayerId = CurrentPlayerState->GetUniqueId()->ToString();
+		UGameInstance* GameInstance = GetGameInstance();
+		const UPFOnlineSubsystem* OnlineSubsystem = GameInstance
+			? GameInstance->GetSubsystem<UPFOnlineSubsystem>()
+			: nullptr;
+		if (OnlineSubsystem)
+		{
+			for (const FPFUserId& Member : OnlineSubsystem->GetLobbyMembers())
+			{
+				if (Member.Value == PlayerId && !Member.DisplayName.IsEmpty()
+					&& Member.DisplayName != Member.Value)
+				{
+					return Member.DisplayName;
+				}
+			}
+		}
+	}
+
+	const FString PlayerName = CurrentPlayerState->GetPlayerName();
+	return PlayerName.IsEmpty() ? TEXT("Unknown Player") : PlayerName;
 }
 
-void APFMovementCubeCharacter::RefreshSteamIdLabel()
+void APFMovementCubeCharacter::OnRep_PlayerDisplayName()
 {
-	if (SteamIdLabel)
+	RefreshPlayerNameLabel();
+}
+
+void APFMovementCubeCharacter::RefreshPlayerNameLabel()
+{
+	if (PlayerNameLabel)
 	{
-		SteamIdLabel->SetText(FText::FromString(SteamId.IsEmpty() ? TEXT("Unknown Player") : SteamId));
+		PlayerNameLabel->SetText(FText::FromString(
+			PlayerDisplayName.IsEmpty() ? TEXT("Unknown Player") : PlayerDisplayName));
 	}
 }
 
 void APFMovementCubeCharacter::UpdateLabelFacingCamera()
 {
-	if (!SteamIdLabel)
+	if (!PlayerNameLabel)
 	{
 		return;
 	}
@@ -133,10 +154,10 @@ void APFMovementCubeCharacter::UpdateLabelFacingCamera()
 		return;
 	}
 
-	const FVector ToCamera = CameraManager->GetCameraLocation() - SteamIdLabel->GetComponentLocation();
+	const FVector ToCamera = CameraManager->GetCameraLocation() - PlayerNameLabel->GetComponentLocation();
 	if (!ToCamera.IsNearlyZero())
 	{
-		SteamIdLabel->SetWorldRotation(ToCamera.Rotation());
+		PlayerNameLabel->SetWorldRotation(ToCamera.Rotation());
 	}
 }
 
