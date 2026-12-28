@@ -36,6 +36,11 @@ private:
 	void HandleStartGameClicked();
 
 	UFUNCTION()
+	void HandleStartRobotClicked();
+
+	void StartTest(bool bRobot);
+
+	UFUNCTION()
 	void HandleServiceStateChanged(EPFOnlineServiceState State);
 
 	UFUNCTION()
@@ -89,6 +94,9 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UButton> StartGameButton;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UButton> StartRobotButton;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UTextBlock> LobbyMembersText;

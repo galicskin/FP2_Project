@@ -1,0 +1,280 @@
+#include "PFRobotGrounding.h"
+
+#include "Components/SkeletalMeshComponent.h"
+#include "Engine/World.h"
+#include "PhysicsEngine/BodyInstance.h"
+#include "PhysicsEngine/PhysicsAsset.h"
+#include "PhysicsEngine/SkeletalBodySetup.h"
+
+namespace
+{
+constexpr double ContactBand = 0.7; // cm of compliance while changing support
+constexpr double MaxGroundRise = 12.; // reject distant treads over the foot
+constexpr double FootProbeDepth = 85.;
+}
+
+UPFRobotGrounding::UPFRobotGrounding()
+{
+	PrimaryComponentTick.bCanEverTick = true;
+	PrimaryComponentTick.TickGroup = TG_PostPhysics;
+	PrimaryComponentTick.bStartWithTickEnabled = false;
+}
+
+bool UPFRobotGrounding::Initialize(USkeletalMeshComponent* Mesh)
+{
+	Robot = Mesh;
+	const UPhysicsAsset* Asset = Robot->GetPhysicsAsset();
+	Start = GetOwner()->GetActorLocation();
+	Feet[0].Bone = TEXT("foot_l");
+	Feet[1].Bone = TEXT("foot_r");
+	for (FFoot& Foot : Feet)
+	{
+		const int32 BodyIndex = Asset->FindBodyIndex(Foot.Bone);
+		if (!Asset->SkeletalBodySetups.IsValidIndex(BodyIndex)) return false;
+		const auto& Boxes = Asset->SkeletalBodySetups[BodyIndex]->AggGeom.BoxElems;
+		const FKBoxElem* Sole = Boxes.FindByPredicate([](const FKBoxElem& Box)
+		{
+			return Box.GetName() == TEXT("Sole");
+		});
+		FBodyInstance* Body = Robot->GetBodyInstance(Foot.Bone);
+		if (!Sole || !Body) return false;
+		Foot.Box = Sole->GetTransform();
+		Foot.HalfSize = FVector(Sole->X, Sole->Y, Sole->Z) * .5;
+		Foot.StaticResponse = Body->GetResponseToChannel(ECC_WorldStatic);
+	}
+	Reset(true);
+	return true;
+}
+
+void UPFRobotGrounding::Reset(bool bUseGround)
+{
+	Balance = FPFRobotBalance{};
+	bGround = bUseGround;
+	Support = INDEX_NONE;
+	VerticalSpeed = 0.;
+	for (FFoot& Foot : Feet)
+	{
+		Foot.bDown = false;
+		Foot.Gap = 0.f;
+		Foot.Normal = FVector::UpVector;
+		Foot.ContactOffset = FVector::ZeroVector;
+		// Resolve tread height once for the whole robot, without also kicking the ankle.
+		Robot->GetBodyInstance(Foot.Bone)->SetResponseToChannel(ECC_WorldStatic,
+			bGround ? ECR_Ignore : Foot.StaticResponse);
+	}
+	MoveRig(Start - GetOwner()->GetActorLocation());
+	SetComponentTickEnabled(bGround);
+}
+
+FVector UPFRobotGrounding::SolePosition(int32 Index) const
+{
+	const FFoot& Foot = Feet[Index];
+	const FTransform Box = Foot.Box * Robot->GetBodyInstance(Foot.Bone)->GetUnrealWorldTransform();
+	return Box.TransformPosition(FVector(0., 0., -Foot.HalfSize.Z));
+}
+
+FVector UPFRobotGrounding::ContactPosition(int32 Index) const
+{
+	const FFoot& Foot = Feet[Index];
+	const FTransform Box = Foot.Box * Robot->GetBodyInstance(Foot.Bone)->GetUnrealWorldTransform();
+	return Box.TransformPosition(Foot.ContactOffset - FVector::UpVector * Foot.HalfSize.Z);
+}
+
+UPFRobotGrounding::FSurface UPFRobotGrounding::Probe(int32 Index, FVector Offset, double Drop) const
+{
+	const FFoot& Foot = Feet[Index];
+	const FTransform Box = Foot.Box * Robot->GetBodyInstance(Foot.Bone)->GetUnrealWorldTransform();
+	const FCollisionQueryParams Params(SCENE_QUERY_STAT(RobotSole), false, GetOwner());
+	const FCollisionObjectQueryParams Terrain(ECC_WorldStatic);
+	FSurface Surface;
+	double CenterLift = -BIG_NUMBER;
+	// Evaluate the underside, not the ankle pivot. The highest required correction
+	// wins so the toe or heel can catch an edge even with the center over a gap.
+	for (int32 X = -1; X <= 1; ++X)
+	{
+		for (int32 Y = -1; Y <= 1; ++Y)
+		{
+			const FVector Point = Offset + Box.TransformPosition(Foot.HalfSize * FVector(X, Y, -1));
+			FSurface::FSample& Sample = Surface.Samples[(X + 1) * 3 + Y + 1];
+			Sample.Point = Point;
+			FHitResult Hit;
+			if (GetWorld()->LineTraceSingleByObjectType(Hit, Point + FVector::UpVector * MaxGroundRise,
+				Point - FVector::UpVector * Drop, Terrain, Params)
+				&& !Hit.bStartPenetrating && Hit.ImpactNormal.Z >= 0.65)
+			{
+				const double Lift = Hit.ImpactPoint.Z - Point.Z;
+				Sample.Lift = Lift;
+				if (X == 0 && Y == 0) CenterLift = Lift;
+				if (Lift > Surface.Lift)
+				{
+					Surface.Lift = Lift;
+					Surface.Normal = Hit.ImpactNormal;
+					Surface.ContactOffset = Foot.HalfSize * FVector(X, Y, 0.);
+				}
+			}
+		}
+	}
+	// Avoid changing pivots for sub-centimeter solver noise on a flat sole.
+	if (Surface.Lift - CenterLift <= ContactBand) Surface.ContactOffset = FVector::ZeroVector;
+	return Surface;
+}
+
+void UPFRobotGrounding::Plant(int32 Index, FVector Position)
+{
+	Support = Index;
+	Anchor = Position;
+}
+
+void UPFRobotGrounding::PrepareInput(bool bRight, bool bLifting, bool bPitching)
+{
+	if (!BothDown()) return;
+	const int32 Selected = bRight ? 1 : 0;
+	// With two contacts, flexion unloads the knee. Pitch pushes off the selected foot.
+	const int32 Next = bLifting ? 1 - Selected : (bPitching ? Selected : Support);
+	if (Next != Support && Next != INDEX_NONE) Plant(Next, ContactPosition(Next));
+}
+
+void UPFRobotGrounding::MoveRig(FVector Delta)
+{
+	if (!Delta.IsNearlyZero(0.0001))
+	{
+		GetOwner()->AddActorWorldOffset(Delta, false, nullptr, ETeleportType::TeleportPhysics);
+	}
+}
+
+void UPFRobotGrounding::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* TickFunction)
+{
+	Super::TickComponent(DeltaTime, TickType, TickFunction);
+	if (!bGround || !Robot || DeltaTime <= 0.f) return;
+
+	FVector Delta = FVector::ZeroVector;
+	if (Support != INDEX_NONE)
+	{
+		Delta = Anchor - ContactPosition(Support);
+		Delta.Z = 0.;
+	}
+	const double Dt = FMath::Min(double(DeltaTime), 0.1);
+	const double FallSpeed = FMath::Max(VerticalSpeed + GetWorld()->GetGravityZ() * Dt, -1800.);
+	const double Drop = FMath::Max(FootProbeDepth, -FallSpeed * Dt + 5.);
+	FSurface Ground[2] = {Probe(0, Delta, Drop), Probe(1, Delta, Drop)};
+	const int32 Deepest = Ground[1].Lift > Ground[0].Lift ? 1 : 0;
+	const double Lift = Ground[Deepest].Lift;
+	// A foot can move upward several cm in one physics step. Only follow a
+	// previously planted foot down within that reach, never snap down a gap.
+	const double Reach = Support == INDEX_NONE ? -FallSpeed * Dt : FMath::Min(14., 1. + 480. * Dt);
+	if (Ground[Deepest].Found() && Lift >= -Reach - ContactBand)
+	{
+		Delta.Z = Lift;
+		const int32 Next = Support == INDEX_NONE || Ground[Support].Lift + ContactBand < Lift ? Deepest : Support;
+		// When rolling onto a toe or heel, lock the new material point at its
+		// current world location, preserving the previous pivot through this step.
+		if (Next != Support || Feet[Next].ContactOffset != Ground[Next].ContactOffset)
+		{
+			Feet[Next].ContactOffset = Ground[Next].ContactOffset;
+			Plant(Next, ContactPosition(Next) + Delta);
+		}
+		VerticalSpeed = 0.;
+	}
+	else
+	{
+		Support = INDEX_NONE;
+		VerticalSpeed = FallSpeed;
+		Delta.Z = VerticalSpeed * Dt;
+	}
+	MoveRig(Delta);
+	for (int32 I = 0; I < 2; ++I)
+	{
+		FFoot& Foot = Feet[I];
+		Foot.ContactOffset = Ground[I].ContactOffset;
+		Foot.Gap = Ground[I].Found() ? FMath::Max(0., Delta.Z - Ground[I].Lift) : Drop;
+		Foot.bDown = Support != INDEX_NONE && Foot.Gap <= ContactBand;
+		Foot.Normal = Foot.Gap < 45.f ? Ground[I].Normal : FVector::UpVector;
+	}
+	MeasureBalance(Ground, Delta.Z);
+}
+
+void UPFRobotGrounding::MeasureFoot(const FSurface& Surface, double VerticalCorrection, TArray<FVector_NetQuantize10>& Outline) const
+{
+	const FVector Origin = GetOwner()->GetActorLocation();
+	const FVector Shift(0., 0., VerticalCorrection);
+	TArray<FVector> Contact;
+	Contact.Reserve(16);
+	auto Touching = [VerticalCorrection](const FSurface::FSample& Sample)
+	{
+		return FMath::Abs(Sample.Lift - VerticalCorrection) <= ContactBand;
+	};
+	// At a ledge the three probes in one row may be all that touched. Refine
+	// transitions only, without changing the height or contact chosen by Probe.
+	const FCollisionQueryParams Params(SCENE_QUERY_STAT(RobotSoleBoundary), false, GetOwner());
+	const FCollisionObjectQueryParams Terrain(ECC_WorldStatic);
+	auto Refine = [&](const FSurface::FSample& A, const FSurface::FSample& B)
+	{
+		if (Touching(A) == Touching(B)) return;
+		FVector In = (Touching(A) ? A : B).Point + Shift;
+		FVector Out = (Touching(A) ? B : A).Point + Shift;
+		for (int32 Pass = 0; Pass < 6; ++Pass)
+		{
+			const FVector Mid = (In + Out) * .5;
+			FHitResult Hit;
+			if (GetWorld()->LineTraceSingleByObjectType(Hit, Mid + FVector(0, 0, MaxGroundRise),
+				Mid - FVector(0, 0, ContactBand), Terrain, Params) && !Hit.bStartPenetrating &&
+				Hit.ImpactNormal.Z >= .65 && FMath::Abs(Hit.ImpactPoint.Z - Mid.Z) <= ContactBand)
+			{
+				In = Mid;
+			}
+			else Out = Mid;
+		}
+		Contact.Add(In - Origin);
+	};
+	for (int32 I = 0; I < 9; ++I)
+	{
+		const auto& Sample = Surface.Samples[I];
+		if (Touching(Sample)) Contact.Add(Sample.Point + FVector(0, 0, Sample.Lift) - Origin);
+		if (I % 3 != 2) Refine(Sample, Surface.Samples[I + 1]);
+		if (I < 6) Refine(Sample, Surface.Samples[I + 3]);
+	}
+	for (const FVector& Point : FPFRobotBalance::Hull(MoveTemp(Contact))) Outline.Emplace(Point);
+}
+
+void UPFRobotGrounding::MeasureBalance(const FSurface (&Ground)[2], double VerticalCorrection)
+{
+	Balance.Left.Reset();
+	Balance.Right.Reset();
+	if (Feet[0].bDown) MeasureFoot(Ground[0], VerticalCorrection, Balance.Left);
+	if (Feet[1].bDown) MeasureFoot(Ground[1], VerticalCorrection, Balance.Right);
+
+	// Include the kinematic torso as well as the driven limbs. The non-colliding
+	// root is a reference body at the pelvis, not a second piece of the robot.
+	const FVector Origin = GetOwner()->GetActorLocation();
+	FVector Weighted = FVector::ZeroVector;
+	double Mass = 0.;
+	for (const auto& Setup : Robot->GetPhysicsAsset()->SkeletalBodySetups)
+	{
+		if (Setup->BoneName == TEXT("root")) continue;
+		const FBodyInstance* Body = Robot->GetBodyInstance(Setup->BoneName);
+		if (!Body || !Body->IsValidBodyInstance()) continue;
+		const double Kg = Body->GetBodyMass();
+		Weighted += (Body->GetCOMPosition() - Origin) * Kg;
+		Mass += Kg;
+	}
+	Balance.MassKg = Mass;
+	Balance.Center = Mass > 0. ? Weighted / Mass : FVector::ZeroVector;
+}
+
+float UPFRobotGrounding::Slip() const
+{
+	return Support == INDEX_NONE ? 0.f : FVector::Dist2D(Anchor, ContactPosition(Support));
+}
+
+float UPFRobotGrounding::Travel() const
+{
+	return FVector::DotProduct(GetOwner()->GetActorLocation() - Start, GetOwner()->GetActorForwardVector());
+}
+
+const TCHAR* UPFRobotGrounding::ContactName() const
+{
+	if (!bGround) return TEXT("Suspended");
+	if (Support == INDEX_NONE) return TEXT("Air");
+	if (BothDown()) return Support == 0 ? TEXT("Both / L") : TEXT("Both / R");
+	return Support == 0 ? TEXT("Left") : TEXT("Right");
+}

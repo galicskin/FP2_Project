@@ -1,6 +1,10 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "PFRobotTestPawn.h"
+#include "PFRobotTestGameMode.h"
+#include "PFRobotGrounding.h"
+#include "PFRobotHandTarget.h"
+#include "Engine/SkeletalMesh.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
@@ -64,6 +68,196 @@ bool FPFRobotLegTest::RunTest(const FString& Parameters)
 		Key(K, true);
 		Key(K, false);
 	};
+	auto WaitFor = [&](float Seconds)
+	{
+		Queue(Seconds, [](APFRobotTestPawn&) {});
+	};
+	auto Hold = [&](FKey K, float Duration)
+	{
+		Key(K, true);
+		WaitFor(Duration);
+		Key(K, false);
+	};
+	auto Snapshot = [&](FString Label, int32 Expected)
+	{
+		Queue(.7f, [this, Label, Expected](APFRobotTestPawn& Pawn)
+		{
+			const UPFRobotGrounding* Ground = Pawn.GetGrounding();
+			const FVector L = Ground->SolePosition(0);
+			const FVector R = Ground->SolePosition(1);
+			UE_LOG(LogTemp, Display, TEXT("WalkCheck %s support=%s travel=%.2f slip=%.3f rootZ=%.2f L=%s R=%s"),
+				*Label, Ground->ContactName(), Ground->Travel(), Ground->Slip(), Pawn.GetActorLocation().Z, *L.ToString(), *R.ToString());
+			if (Expected == INDEX_NONE) TestTrue(Label + TEXT(" double support"), Ground->BothDown());
+			else TestEqual(Label + TEXT(" support"), Ground->SupportIndex(), Expected);
+			TestTrue(Label + TEXT(" slip"), Ground->Slip() < .5f);
+			TestTrue(Label + TEXT(" sole clearance"), L.Z > -.5 && R.Z > -.5);
+			const FPFRobotBalance& B = Ground->GetBalance();
+			const FPFSupportArea Area = B.Measure();
+			UE_LOG(LogTemp, Display, TEXT("BalanceCheck %s mass=%.2f COM=%s left=%d right=%d margin=%.2f"),
+				*Label, B.MassKg, *B.Center.ToString(), B.Left.Num(), B.Right.Num(), Area.Margin);
+			TestTrue(TEXT("COM above ground"), B.Center.Z > 100 && B.Center.Z < 300);
+			TestEqual(TEXT("Mass excludes the reference root"), B.MassKg, 414.4f, .2f);
+			TestTrue(TEXT("Support polygon"), Area.Boundary.Num() >= 3);
+			if (Label == TEXT("landing") || Label == TEXT("lift"))
+			{
+				const bool bStanding = Label == TEXT("landing");
+				TestTrue(TEXT("Projected COM relative to active feet"), bStanding ? Area.Margin > 10. : Area.Margin < -5.);
+				TestEqual(TEXT("Left support included"), !B.Left.IsEmpty(), bStanding || Expected == 0);
+				TestEqual(TEXT("Right support included"), !B.Right.IsEmpty(), bStanding || Expected == 1);
+				if ((bStanding || Expected == 1) && FParse::Param(FCommandLine::Get(), TEXT("CaptureBalance")))
+				{
+					FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir() / TEXT("RobotPhysicsQA/Visual") / (Label + TEXT(".png")), false, false);
+				}
+			}
+		});
+	};
+	if (!Robot->GetGrounding()->IsEnabled()) Tap(EKeys::G);
+	if (Robot->IsRightSelected()) Tap(EKeys::Tab);
+	Tap(EKeys::Three);
+	const auto* HUD = Cast<APFRobotTestHUD>(PC->GetHUD());
+	const bool bEnabledOverlay = HUD && !HUD->IsBalanceVisible();
+	if (bEnabledOverlay) Tap(EKeys::B);
+	WaitFor(.1f);
+	Queue(0.f, [this](APFRobotTestPawn& Pawn)
+	{
+		const auto* Overlay = Cast<APFRobotTestHUD>(CastChecked<APlayerController>(Pawn.GetController())->GetHUD());
+		TestTrue(TEXT("B enables diagnostics"), Overlay && Overlay->IsBalanceVisible());
+	});
+	Tap(EKeys::R);
+	Snapshot(TEXT("landing"), INDEX_NONE);
+	Hold(EKeys::A, .3f);
+	Queue(.2f, [this](APFRobotTestPawn& Pawn)
+	{
+		TestEqual(TEXT("Block splay with both feet down"), Pawn.GetTarget(false).Splay, 0.f);
+		TestTrue(TEXT("PlayerStart settles on the deck"), FMath::Abs(Pawn.GetActorLocation().Z) < .5);
+	});
+	auto Anchor = MakeShared<FVector>();
+	for (int32 Step = 0; Step < 2; ++Step)
+	{
+		const int32 Stance = 1 - Step;
+		Hold(EKeys::LeftControl, .72f);
+		Snapshot(TEXT("lift"), Stance);
+		if (Step == 1) Hold(EKeys::W, .26f);
+		Queue(.35f, [Anchor, Stance](APFRobotTestPawn& Pawn)
+		{
+			*Anchor = Pawn.GetGrounding()->SolePosition(Stance);
+		});
+		Tap(EKeys::Tab);
+		Key(EKeys::S, true);
+		Queue(.1f, [this, Anchor, Stance](APFRobotTestPawn& Pawn)
+		{
+			TestTrue(TEXT("Planted sole XY during motion"),
+				FVector::Dist2D(*Anchor, Pawn.GetGrounding()->SolePosition(Stance)) < .5);
+		});
+		WaitFor(.16f);
+		Key(EKeys::S, false);
+		Snapshot(TEXT("push"), Stance);
+		Queue(0.f, [this, Anchor, Stance, Step](APFRobotTestPawn& Pawn)
+		{
+			const UPFRobotGrounding* Ground = Pawn.GetGrounding();
+			TestTrue(TEXT("Same sole stays fixed during push"), FVector::Dist(*Anchor, Ground->SolePosition(Stance)) < 1.);
+			TestTrue(TEXT("Forward displacement"), Ground->Travel() > 25.f * (Step + 1));
+			if (Step == 0 && FParse::Param(FCommandLine::Get(), TEXT("CaptureRobotWalk")))
+			{
+				FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir() / TEXT("RobotPhysicsQA/Visual/Walk.png"), false, false);
+			}
+		});
+		Tap(EKeys::Tab);
+		Hold(EKeys::SpaceBar, .95f);
+		Snapshot(TEXT("plant"), Step);
+		Tap(EKeys::Tab);
+	}
+	Tap(EKeys::R);
+	WaitFor(1.f);
+	Hold(EKeys::LeftControl, .75f);
+	Tap(EKeys::Tab);
+	Hold(EKeys::W, .2f);
+	Snapshot(TEXT("reverse"), 1);
+	Queue(0.f, [this](APFRobotTestPawn& Pawn)
+	{
+		TestTrue(TEXT("Planted W reverses"), Pawn.GetGrounding()->Travel() < -25.f);
+	});
+	Tap(EKeys::Tab);
+	// Verify against actual L_RobotTest terrain, including an unsupported landing over the recovery floor.
+	auto DropAt = [&](FVector Location)
+	{
+		Tap(EKeys::R);
+		// Wait for the R event to be consumed before moving away from PlayerStart.
+		Queue(.1f, [Location](APFRobotTestPawn& Pawn)
+		{
+			Pawn.SetActorLocation(Location, false, nullptr, ETeleportType::TeleportPhysics);
+		});
+	};
+	// Let the motors finish returning from the previous one-legged push
+	// before placing the toes on a specific edge of the first step.
+	Tap(EKeys::R);
+	WaitFor(1.f);
+	DropAt(FVector(-28., 0., 155.));
+	Queue(1.4f, [this](APFRobotTestPawn& Pawn)
+	{
+		const auto& B = Pawn.GetGrounding()->GetBalance();
+		const auto Area = B.Measure();
+		double MinX = BIG_NUMBER, MaxX = -BIG_NUMBER;
+		for (const FVector& P : Area.Boundary)
+		{
+			MinX = FMath::Min(MinX, P.X + Pawn.GetActorLocation().X);
+			MaxX = FMath::Max(MaxX, P.X + Pawn.GetActorLocation().X);
+		}
+		UE_LOG(LogTemp, Display, TEXT("BalanceCheck toe minX=%.2f maxX=%.2f margin=%.2f root=%s"), MinX, MaxX, Area.Margin, *Pawn.GetActorLocation().ToString());
+		TestEqual(TEXT("Toes on the 30 cm tread"), Pawn.GetActorLocation().Z, 30., 1.);
+		TestTrue(TEXT("Partial soles stop at the first riser"), MinX >= -1. && MinX < 1.5 && MaxX > 15. && MaxX < 40.);
+		TestTrue(TEXT("COM behind the toes"), Area.Margin < 0.);
+		if (FParse::Param(FCommandLine::Get(), TEXT("CaptureBalance")))
+		{
+			FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir() / TEXT("RobotPhysicsQA/Visual/toe.png"), false, false);
+		}
+	});
+	WaitFor(.15f);
+	DropAt(FVector(87.5, 0., 155.));
+	Queue(1.4f, [this](APFRobotTestPawn& Pawn)
+	{
+		TestTrue(TEXT("First 30 cm stair tread"), FMath::Abs(Pawn.GetActorLocation().Z - 30.) < 1.
+			&& Pawn.GetGrounding()->BothDown());
+	});
+	DropAt(FVector(600., -4160., 230.));
+	Queue(1.5f, [this](APFRobotTestPawn& Pawn)
+	{
+		const UPFRobotGrounding* Ground = Pawn.GetGrounding();
+		const FVector L = Ground->SolePosition(0);
+		const FVector R = Ground->SolePosition(1);
+		UE_LOG(LogTemp, Display, TEXT("WalkCheck slope support=%s L=%s R=%s"), Ground->ContactName(), *L.ToString(), *R.ToString());
+		TestTrue(TEXT("10 deg ramp support"), Ground->SupportIndex() != INDEX_NONE);
+		TestTrue(TEXT("Ramp produces ground contacts"), !Ground->GetBalance().Measure().Boundary.IsEmpty());
+		const double Grade = FMath::Tan(FMath::DegreesToRadians(10.));
+		TestTrue(TEXT("Ankles align to ramp"), FMath::Abs(L.Z - L.X * Grade) < 2. && FMath::Abs(R.Z - R.X * Grade) < 2.);
+	});
+	DropAt(FVector(850., 4820., 110.));
+	Queue(.65f, [this](APFRobotTestPawn& Pawn)
+	{
+		TestEqual(TEXT("No anchor over gap"), Pawn.GetGrounding()->SupportIndex(), INDEX_NONE);
+		TestTrue(TEXT("Falling"), Pawn.GetActorLocation().Z < -25.);
+		const auto& B = Pawn.GetGrounding()->GetBalance();
+		TestTrue(TEXT("No stale support while falling"), B.MassKg > 0.f && B.Measure().Boundary.IsEmpty());
+	});
+	Queue(.9f, [this](APFRobotTestPawn& Pawn)
+	{
+		UE_LOG(LogTemp, Display, TEXT("WalkCheck recovery %s"), *Pawn.GetActorLocation().ToString());
+		TestTrue(TEXT("Lands on recovery floor"), FMath::Abs(Pawn.GetActorLocation().Z + 450.) < 1.);
+	});
+	Tap(EKeys::G);
+	WaitFor(1.f);
+	Queue(0.f, [this](APFRobotTestPawn& Pawn)
+	{
+		const auto& B = Pawn.GetGrounding()->GetBalance();
+		TestTrue(TEXT("Suspended mode clears readings"), B.MassKg == 0.f && B.Measure().Boundary.IsEmpty());
+	});
+	if (bEnabledOverlay) Tap(EKeys::B);
+	WaitFor(.1f);
+	Queue(0.f, [this, bEnabledOverlay](APFRobotTestPawn& Pawn)
+	{
+		const auto* Overlay = Cast<APFRobotTestHUD>(CastChecked<APlayerController>(Pawn.GetController())->GetHUD());
+		TestTrue(TEXT("B restores previous visibility"), Overlay && Overlay->IsBalanceVisible() != bEnabledOverlay);
+	});
 	Queue(0.f, [](APFRobotTestPawn& Pawn)
 	{
 		auto* Controller = CastChecked<APlayerController>(Pawn.GetController());
@@ -188,6 +382,83 @@ bool FPFRobotLegTest::RunTest(const FString& Parameters)
 	// Allow the requested game viewport frame to render before resetting the targets.
 	Queue(.2f, [](APFRobotTestPawn&) {});
 	Tap(EKeys::R);
+	Tap(EKeys::G);
+	Snapshot(TEXT("return"), INDEX_NONE);
+	for (bool bRight : {false, true})
+	{
+		Queue(0.f, [this, bRight](APFRobotTestPawn& Pawn)
+		{
+			TestEqual(TEXT("Arm selection"), Pawn.IsRightSelected(), bRight);
+			auto* PC = CastChecked<APlayerController>(Pawn.GetController());
+			PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::MouseX, IE_Axis, bRight ? 60.f : -60.f, 1));
+			PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::MouseY, IE_Axis, 100.f, 1));
+		});
+		Queue(.2f, [this, bRight](APFRobotTestPawn& Pawn)
+		{
+			const auto& Arm = Pawn.GetArm(bRight);
+			TestTrue(TEXT("Mouse moves outward and up"), Arm.Spread > 0.f && Arm.Raise > 0.f);
+			TestEqual(TEXT("Other shoulder unchanged"), Pawn.GetArm(!bRight).Raise, 0.f);
+			Pawn.AimArm(bRight, bRight ? 100.f : -100.f, 0.f);
+		});
+		Queue(.5f, [this, bRight](APFRobotTestPawn& Pawn)
+		{
+			TestEqual(TEXT("Abduction reduces elbow limit"), Pawn.GetArm(bRight).Elbow, 58.f);
+		});
+		Tap(EKeys::R);
+		WaitFor(.15f);
+		Tap(EKeys::RightMouseButton);
+		Queue(.18f, [this, bRight](APFRobotTestPawn& Pawn)
+		{
+			TestTrue(TEXT("Extending"), Pawn.GetArm(bRight).Elbow < 70 && Pawn.GetArm(bRight).Elbow > 5);
+		});
+		Tap(EKeys::RightMouseButton);
+		Queue(.55f, [this, bRight](APFRobotTestPawn& Pawn)
+		{
+			TestEqual(TEXT("Reversed during extension"), Pawn.GetArm(bRight).Elbow, 80.f);
+			Pawn.AimArm(bRight, bRight ? 10.f : -10.f, 28.f);
+		});
+		Tap(EKeys::RightMouseButton);
+		WaitFor(1.f);
+		Key(EKeys::LeftMouseButton, true);
+		Queue(.7f, [this, bRight](APFRobotTestPawn& Pawn)
+		{
+			const auto& Arm = Pawn.GetArm(bRight);
+			const auto* Pad = Cast<APFRobotHandPad>(Arm.Contact.Get());
+			TestTrue(TEXT("Hand presses pad"), Pad && Pad->IsPressed());
+			TestEqual(TEXT("Other fingers open"), Pawn.GetArm(!bRight).Grip, 0.f);
+			auto* Mesh = Pawn.GetRobotMesh();
+			auto Angle = [Mesh, bRight](const TCHAR* Bone)
+			{
+				const int32 Index = Mesh->GetBoneIndex(FName(*(FString(Bone) + (bRight ? TEXT("_r") : TEXT("_l")))));
+				const auto& Ref = Mesh->GetSkeletalMeshAsset()->GetRefSkeleton().GetRefBonePose()[Index];
+				return FMath::RadiansToDegrees(Ref.GetRotation().AngularDistance(Mesh->GetBoneSpaceTransformsView()[Index].GetRotation()));
+			};
+			UE_LOG(LogTemp, Display, TEXT("ArmCheck R=%d raise=%.1f out=%.1f elbow=%.1f index=%.1f pad=%d"),
+				bRight, Angle(TEXT("clavicle")), Angle(TEXT("upperarm")), Angle(TEXT("lowerarm")), Angle(TEXT("index_01")), Pad != nullptr);
+			TestEqual(TEXT("Shoulder pose"), Angle(TEXT("clavicle")), 70., 2.);
+			TestEqual(TEXT("Upper arm pose"), Angle(TEXT("upperarm")), 25., 2.);
+			TestEqual(TEXT("Extended elbow"), Angle(TEXT("lowerarm")), 2., 2.);
+			TestEqual(TEXT("Closed index"), Angle(TEXT("index_01")), 51., 2.);
+			TestEqual(TEXT("Closed thumb"), Angle(TEXT("thumb_01")), 30., 2.);
+			const auto& B = Pawn.GetGrounding()->GetBalance();
+			TestTrue(TEXT("Weight follows extended arm"), bRight ? B.Center.Y > .1 : B.Center.Y < -.1);
+			if (FParse::Param(FCommandLine::Get(), TEXT("CaptureRobotHands")))
+			{
+				const TCHAR* File = bRight ? TEXT("RobotPhysicsQA/Visual/RightHand.png") : TEXT("RobotPhysicsQA/Visual/LeftHand.png");
+				FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir() / File, false, false);
+			}
+		});
+		WaitFor(.15f);
+		Key(EKeys::LeftMouseButton, false);
+		Queue(.4f, [this, bRight](APFRobotTestPawn& Pawn)
+		{
+			TestFalse(TEXT("Released pad"), Pawn.GetArm(bRight).Contact.IsValid());
+			TestEqual(TEXT("Grip opens"), Pawn.GetArm(bRight).Grip, 0.f);
+		});
+		Tap(EKeys::R);
+		Tap(EKeys::Tab);
+		WaitFor(.7f);
+	}
 	return true;
 }
 

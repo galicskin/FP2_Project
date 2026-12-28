@@ -36,6 +36,10 @@ void UPFServerTestWidget::NativeConstruct()
 	{
 		StartGameButton->OnClicked.AddUniqueDynamic(this, &ThisClass::HandleStartGameClicked);
 	}
+	if (StartRobotButton)
+	{
+		StartRobotButton->OnClicked.AddUniqueDynamic(this, &ThisClass::HandleStartRobotClicked);
+	}
 
 	OnlineSubsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UPFOnlineSubsystem>() : nullptr;
 	BindOnlineEvents();
@@ -60,7 +64,8 @@ void UPFServerTestWidget::EnsureStartGameButton()
 	}
 
 	StartGameButton = Cast<UButton>(WidgetTree->FindWidget(TEXT("StartGameButton")));
-	if (StartGameButton)
+	StartRobotButton = Cast<UButton>(WidgetTree->FindWidget(TEXT("StartRobotButton")));
+	if (StartGameButton && StartRobotButton)
 	{
 		return;
 	}
@@ -74,25 +79,30 @@ void UPFServerTestWidget::EnsureStartGameButton()
 		return;
 	}
 
-	StartGameButton = WidgetTree->ConstructWidget<UButton>(
-		UButton::StaticClass(),
-		TEXT("StartGameButton"));
-	StartGameButton->SetBackgroundColor(FLinearColor(0.05f, 0.45f, 0.12f, 1.0f));
-
-	UTextBlock* StartButtonLabel = WidgetTree->ConstructWidget<UTextBlock>(
-		UTextBlock::StaticClass(),
-		TEXT("StartGameButtonLabel"));
-	StartButtonLabel->SetText(LOCTEXT("StartGameButtonLabel", "  게임 시작  "));
-	StartButtonLabel->SetColorAndOpacity(FSlateColor(FLinearColor::White));
-	StartGameButton->SetContent(StartButtonLabel);
-
-	if (UVerticalBoxSlot* StartButtonSlot = ParentBox->AddChildToVerticalBox(StartGameButton))
+	auto AddButton = [this, ParentBox](FName Name, const FText& Text, FLinearColor Color)
 	{
-		StartButtonSlot->SetPadding(FMargin(0.0f, 10.0f, 0.0f, 0.0f));
-		StartButtonSlot->SetHorizontalAlignment(HAlign_Fill);
+		UButton* Button = WidgetTree->ConstructWidget<UButton>(UButton::StaticClass(), Name);
+		Button->SetBackgroundColor(Color);
+		UTextBlock* Label = WidgetTree->ConstructWidget<UTextBlock>();
+		Label->SetText(Text);
+		Label->SetColorAndOpacity(FSlateColor(FLinearColor::White));
+		Button->SetContent(Label);
+		UVerticalBoxSlot* Slot = ParentBox->AddChildToVerticalBox(Button);
+		Slot->SetPadding(FMargin(0.f, 8.f, 0.f, 0.f));
+		Slot->SetHorizontalAlignment(HAlign_Fill);
+		Button->SetVisibility(ESlateVisibility::Collapsed);
+		return Button;
+	};
+	if (!StartGameButton)
+	{
+		StartGameButton = AddButton(TEXT("StartGameButton"), LOCTEXT("StartGameButtonLabel", "  게임 시작  "),
+			FLinearColor(0.05f, 0.45f, 0.12f));
 	}
-
-	StartGameButton->SetVisibility(ESlateVisibility::Collapsed);
+	if (!StartRobotButton)
+	{
+		StartRobotButton = AddButton(TEXT("StartRobotButton"), LOCTEXT("RobotStart", "  로봇 2인 시작  "),
+			FLinearColor(0.03f, 0.30f, 0.64f));
+	}
 }
 
 void UPFServerTestWidget::EnsureLobbyMembersPanel()
@@ -161,10 +171,6 @@ void UPFServerTestWidget::EnsureQuitGameButton()
 	if (QuitGameButton)
 	{
 		return;
-	}
-	if (StartGameButton)
-	{
-		StartGameButton->OnClicked.RemoveDynamic(this, &ThisClass::HandleStartGameClicked);
 	}
 
 	UWidget* ExistingRoot = WidgetTree->RootWidget;
@@ -299,6 +305,14 @@ void UPFServerTestWidget::EnsureJoinLobbyButtonLabel()
 void UPFServerTestWidget::NativeDestruct()
 {
 	UnbindOnlineEvents();
+	if (StartGameButton)
+	{
+		StartGameButton->OnClicked.RemoveDynamic(this, &ThisClass::HandleStartGameClicked);
+	}
+	if (StartRobotButton)
+	{
+		StartRobotButton->OnClicked.RemoveDynamic(this, &ThisClass::HandleStartRobotClicked);
+	}
 
 	CreateLobbyButton->OnClicked.RemoveDynamic(this, &ThisClass::HandleCreateLobbyClicked);
 	FindLobbyButton->OnClicked.RemoveDynamic(this, &ThisClass::HandleFindLobbiesClicked);
@@ -319,6 +333,16 @@ void UPFServerTestWidget::HandleQuitGameClicked()
 
 void UPFServerTestWidget::HandleStartGameClicked()
 {
+	StartTest(false);
+}
+
+void UPFServerTestWidget::HandleStartRobotClicked()
+{
+	StartTest(true);
+}
+
+void UPFServerTestWidget::StartTest(bool bRobot)
+{
 	if (!OnlineSubsystem || !OnlineSubsystem->IsLobbyOwner())
 	{
 		SetStatus(LOCTEXT("StartGameOwnerOnly", "게임은 로비 방장만 시작할 수 있습니다."));
@@ -326,10 +350,17 @@ void UPFServerTestWidget::HandleStartGameClicked()
 		return;
 	}
 
+	if (bRobot && OnlineSubsystem->GetLobbyMembers().Num() != 2)
+	{
+		SetStatus(LOCTEXT("NeedTwo", "로봇 시험은 방장을 포함해 두 명일 때 시작할 수 있습니다."));
+		UpdateStartGameButton();
+		return;
+	}
 	StartGameButton->SetIsEnabled(false);
+	if (StartRobotButton) StartRobotButton->SetIsEnabled(false);
 	const FPFOnlineResult Result = OnlineSubsystem->StartListenMatch(
-		TEXT("/Game/ServerTest/L_MovementTest"),
-		FString());
+		bRobot ? TEXT("/Game/PF2/Maps/RobotTest/L_RobotTest") : TEXT("/Game/ServerTest/L_MovementTest"),
+		bRobot ? TEXT("RobotCoop=1") : TEXT(""));
 	HandleImmediateResult(Result, LOCTEXT("StartingGame", "게임을 시작하는 중..."));
 	if (!Result.bSuccess)
 	{
@@ -558,6 +589,11 @@ void UPFServerTestWidget::UpdateStartGameButton()
 		&& OnlineSubsystem->GetCurrentLobby().MatchState == EPFLobbyMatchState::Waiting;
 	StartGameButton->SetVisibility(bCanStart ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
 	StartGameButton->SetIsEnabled(bCanStart);
+	if (StartRobotButton)
+	{
+		StartRobotButton->SetVisibility(bCanStart ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+		StartRobotButton->SetIsEnabled(bCanStart && OnlineSubsystem->GetLobbyMembers().Num() == 2);
+	}
 }
 
 void UPFServerTestWidget::HandleImmediateResult(const FPFOnlineResult& Result, const FText& PendingMessage)
