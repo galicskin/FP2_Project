@@ -58,8 +58,14 @@ FPFSupportArea FPFRobotBalance::Measure() const
 		const FVector2D Segment(B - A);
 		const FVector2D Offset = Projected - FVector2D(A);
 		const double T = Segment.IsNearlyZero() ? 0. : FMath::Clamp((Offset | Segment) / Segment.SizeSquared(), 0., 1.);
-		Distance = FMath::Min(Distance, (Offset - T * Segment).Size());
+		const FVector2D Outside = Offset - T * Segment;
+		if (Outside.Size() < Distance)
+		{
+			Distance = Outside.Size();
+			Area.Overhang = FVector(Outside, 0.);
+		}
 	}
 	Area.Margin = bInside ? Distance : -Distance;
+	if (bInside) Area.Overhang = FVector::ZeroVector;
 	return Area;
 }

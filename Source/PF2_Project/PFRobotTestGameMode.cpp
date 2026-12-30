@@ -93,6 +93,35 @@ void APFRobotTestHUD::DrawHUD()
 	}
 
 	const float Scale = FMath::Clamp(Canvas->SizeX / 1350.f, 0.78f, 1.5f);
+	const FPFRobotBalance& State = Pilot ? Pilot->GetFrame().Balance : Pawn->GetGrounding()->GetBalance();
+	const bool bGuest = Pilot && Pilot->IsRightSide();
+	if (Pilot || Pawn->GetGrounding()->IsEnabled())
+	{
+		const bool bSafe = State.Stability == EPFRobotStability::Safe;
+		const bool bFallen = State.Stability == EPFRobotStability::Fallen;
+		const bool bEdge = State.Stability == EPFRobotStability::Recovering;
+		const bool bAir = State.Stability == EPFRobotStability::Airborne;
+		const bool bDanger = bFallen || bEdge || bAir;
+		const FLinearColor Color = bFallen || State.DangerPercent >= 75 ? FLinearColor(1.f, .28f, .17f) :
+			bDanger ? FLinearColor(1.f, .75f, .18f) : FLinearColor(.28f, .9f, .82f);
+		const float W = 292.f * Scale;
+		const float X = (Canvas->SizeX - W) * .5f;
+		const float Top = Canvas->SizeY - 90.f * Scale;
+		FString Label = bSafe ? TEXT("SAFE") : TEXT("FALLS ON");
+		Label += bGuest ? TEXT("     Host controls mode") : TEXT("     F  Toggle falls");
+		if (bAir) Label = TEXT("AIRBORNE    Align feet to land");
+		if (bEdge)
+		{
+			const TCHAR* Advice = State.LeanDegrees < 12.f ? TEXT("Steady") :
+				State.LeanDegrees < 20.f ? TEXT("Counter lean") : TEXT("Plant a foot");
+			Label = FString::Printf(TEXT("LEAN  %.1f deg     %s"), State.LeanDegrees, Advice);
+		}
+		if (bFallen) Label = bGuest ? TEXT("FALLEN    Waiting for host reset") : TEXT("FALLEN    R  Reset     F  Safe mode");
+		DrawRect(FLinearColor(.008f, .015f, .024f, .92f), X, Top, W, 34.f * Scale);
+		DrawText(Label, Color, X + 12.f * Scale, Top + 6.f * Scale, nullptr, Scale);
+		DrawRect(Color, X, Top + 30.f * Scale, W * (bSafe ? 1.f : State.DangerPercent * .01f), 4.f * Scale);
+		if (bFallen) return;
+	}
 	if (bShowBalance)
 	{
 		if (Pilot) DrawBalance(Pilot->GetFrame().Balance, Pilot->GetActorTransform(), Scale);
@@ -110,7 +139,7 @@ void APFRobotTestHUD::DrawHUD()
 	{
 		Line(FString::Printf(TEXT("Arm target   Up %+.0f   Out %+.0f   Elbow %.0f"), Raise, Spread, Elbow), Accent);
 		Line(FString::Printf(TEXT("Hand   %.0f%%    %s"), 100.f * Grip, bContact ? TEXT("CONTACT") : TEXT("")), bContact ? FLinearColor::Green : Accent);
-		Line(TEXT("Mouse  Aim     RMB  Fold/Reach     LMB  Grip"));
+		Line(TEXT("Mouse  Aim    Hold RMB  Bend   LMB  Grip"));
 	};
 	if (Pilot)
 	{
@@ -124,8 +153,8 @@ void APFRobotTestHUD::DrawHUD()
 		Line(bRight ? TEXT("D Spread   A Close   V View") : TEXT("A Spread   D Close   V View   R Reset"), Accent);
 		ArmInfo(Frame.ArmRaise, Frame.ArmSpread, Frame.Elbow, Frame.Grip, Frame.bContact);
 		Y = Canvas->SizeY - 38.f * Scale;
-		DrawRect(FLinearColor(0.01f, 0.02f, 0.04f, 0.84f), 14.f, Y - 6.f, 460.f * Scale, 29.f * Scale);
-		Line(TEXT("W/S Forward/Back    LCtrl Bend    Space Extend    B Balance   Esc Menu"));
+		DrawRect(FLinearColor(0.01f, 0.02f, 0.04f, 0.84f), 14.f, Y - 6.f, 540.f * Scale, 29.f * Scale);
+		Line(TEXT("W/S Forward/Back    Hold Space to bend knee    B Balance   Esc Menu"));
 		return;
 	}
 	if (!Pawn->IsRigReady())
@@ -154,6 +183,6 @@ void APFRobotTestHUD::DrawHUD()
 	const auto& Arm = Pawn->GetArm(bRight);
 	ArmInfo(Arm.Raise, Arm.Spread, Arm.Elbow, Arm.Grip, Arm.Contact.IsValid());
 	Y = Canvas->SizeY - 38.f * Scale;
-	DrawRect(FLinearColor(0.01f, 0.02f, 0.04f, 0.84f), 14.f, Y - 6.f, 630.f * Scale, 29.f * Scale);
-	Line(TEXT("W/S Forward/Back    A/D Spread    LCtrl Bend    Space Extend    Tab Side    R Reset    B Balance"));
+	DrawRect(FLinearColor(0.01f, 0.02f, 0.04f, 0.84f), 14.f, Y - 6.f, 720.f * Scale, 29.f * Scale);
+	Line(TEXT("W/S Forward/Back    A/D Spread    Hold Space to bend knee    Tab Side    R Reset    B Balance"));
 }

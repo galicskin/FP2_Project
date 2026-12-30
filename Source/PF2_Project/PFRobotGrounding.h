@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
 #include "PFRobotBalance.h"
+#include "PFRobotStability.h"
 #include "PFRobotGrounding.generated.h"
 
 class USkeletalMeshComponent;
@@ -21,6 +22,8 @@ public:
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* TickFunction) override;
 
 	bool IsEnabled() const { return bGround; }
+	bool HasFallen() const { return Balance.Stability == EPFRobotStability::Fallen; }
+	void ToggleFalls();
 	bool BothDown() const { return Feet[0].bDown && Feet[1].bDown; }
 	int32 SupportIndex() const { return Support; }
 	FVector SolePosition(int32 Index) const;
@@ -62,6 +65,11 @@ private:
 	void Plant(int32 Index, FVector Position);
 	void MoveRig(FVector Delta);
 	void MeasureBalance(const FSurface (&Ground)[2], double VerticalCorrection);
+	void ApplyLean();
+	void UpdateStability(const FSurface (&Ground)[2], double VerticalCorrection, double LandingSpeed, double Dt);
+	void StartFall();
+	FPFRobotStability Stability;
+	bool bFallsEnabled = false;
 	void MeasureFoot(const FSurface& Surface, double VerticalCorrection, TArray<FVector_NetQuantize10>& Outline) const;
 	FPFRobotBalance Balance;
 

@@ -35,7 +35,8 @@ void APFRobotTestHUD::DrawBalance(const FPFRobotBalance& Balance, const FTransfo
 	{
 		DrawText(Label, Color, X + Left * S, Y + Top * S, nullptr, S);
 	};
-	DrawRect(Ink, X, Y, 256 * S, (Balance.MassKg > 0.f ? 254 : 70) * S);
+	const bool bShowLean = Balance.Stability != EPFRobotStability::Safe;
+	DrawRect(Ink, X, Y, 256 * S, (Balance.MassKg > 0.f ? (bShowLean ? 301 : 254) : 70) * S);
 	DrawRect(Status, X, Y, 256 * S, 3 * S);
 	Text(13, 11, TEXT("BALANCE    /    TOP VIEW"), FLinearColor::White);
 	Text(192, 11, TEXT("B  Hide"), Gray);
@@ -118,4 +119,9 @@ void APFRobotTestHUD::DrawBalance(const FPFRobotBalance& Balance, const FTransfo
 	Text(13, 225, TEXT("COM"), Gold);
 	Text(58, 225, FString::Printf(TEXT("%.1f kg"), Balance.MassKg), Gray);
 	Text(147, 225, TEXT("Support hull"), Mint);
+	if (bShowLean)
+	{
+		Text(13, 249, FString::Printf(TEXT("Posture  %d%%     Shock  %d%%"), Balance.PosturePercent, Balance.ShockPercent), Gray);
+		Text(13, 272, FString::Printf(TEXT("Lean   %.1f deg"), Balance.LeanDegrees), Balance.LeanDegrees >= 20.f ? Red : Gold);
+	}
 }

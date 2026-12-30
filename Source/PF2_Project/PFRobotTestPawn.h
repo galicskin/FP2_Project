@@ -5,14 +5,34 @@
 #include "PFRobotTestPawn.generated.h"
 
 class UCameraComponent;
+class UCurveFloat;
 class USkeletalMeshComponent;
 class UPFRobotGrounding;
 class APFRobotCoopPilot;
 
-struct FPFLegInput
+struct FPFRobotInput
 {
-	enum : uint8 { Forward = 1, Back = 2, Left = 4, Right = 8, Bend = 16, Extend = 32 };
+	enum : uint8 { Forward = 1, Back = 2, Left = 4, Right = 8, Bend = 16, Fold = 32, Grip = 64, HoldMask = Bend | Fold | Grip };
 	static uint8 Read(const APlayerController& PC);
+};
+
+// Each motor keeps its own clock, even when two axes share a curve asset.
+struct FPFRobotStroke
+{
+	float Start = 0.f;
+	float Goal = 0.f;
+	float Elapsed = 0.f;
+	float TimeScale = 0.f;
+
+	void Stop() { TimeScale = 0.f; }
+	float Advance(float Current, float Target, float Range, const UCurveFloat* Curve, float Dt);
+};
+
+struct FPFRobotSideMotion
+{
+	FPFRobotStroke Hip, Thigh, Splay, Knee, Raise, Spread, Elbow, Grip;
+	float AimRaise = 0.f;
+	float AimSpread = 0.f;
 };
 
 struct FPFLegAngles
@@ -27,9 +47,9 @@ struct FPFArmState
 {
 	float Raise = 0.f;
 	float Spread = 0.f;
-	float Elbow = 80.f;
+	float Elbow = 2.f;
 	float Grip = 0.f;
-	bool bExtended = false;
+	bool bFolding = false;
 	bool bClosing = false;
 	TWeakObjectPtr<AActor> Contact;
 };
@@ -55,8 +75,7 @@ public:
 	bool HasPilot(bool bRightLeg) const;
 	const FPFArmState& GetArm(bool bRightArm) const { return Arms[bRightArm ? 1 : 0]; }
 	void AimArm(bool bRightArm, float MouseX, float MouseY);
-	void ToggleArm(bool bRightArm);
-	void SetGrip(bool bRightArm, bool bClosing);
+	FVector GetViewOrigin() const;
 
 protected:
 	virtual void BeginPlay() override;
@@ -71,17 +90,35 @@ protected:
 	UPROPERTY(VisibleAnywhere)
 	TObjectPtr<UPFRobotGrounding> Grounding;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Robot|Input", meta=(ClampMin="0.01"))
-	float SecondsToEnd = 0.8f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Robot|Motion", meta=(ClampMin="0.1", ClampMax="3.0"))
+	float MotionRate = 1.2f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Robot|Input", meta=(ClampMin="0.01"))
-	float KneeDegreesPerSecond = 100.f;
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Robot|Motion")
+	TObjectPtr<UCurveFloat> StrideCurve;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Robot|Input", meta=(ClampMin="0.01"))
-	float ExtendDegreesPerSecond = 80.f;
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Robot|Motion")
+	TObjectPtr<UCurveFloat> SplayCurve;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Robot|Input", meta=(ClampMin="0.01"))
-	float SplayDegreesPerSecond = 60.f;
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Robot|Motion")
+	TObjectPtr<UCurveFloat> KneeBendCurve;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Robot|Motion")
+	TObjectPtr<UCurveFloat> KneeExtendCurve;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Robot|Motion")
+	TObjectPtr<UCurveFloat> ShoulderCurve;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Robot|Motion")
+	TObjectPtr<UCurveFloat> ElbowBendCurve;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Robot|Motion")
+	TObjectPtr<UCurveFloat> ElbowExtendCurve;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Robot|Motion")
+	TObjectPtr<UCurveFloat> GripCurve;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Robot|Motion")
+	TObjectPtr<UCurveFloat> ReleaseCurve;
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Robot|Input", meta=(ClampMin="1.5", ClampMax="45"))
 	float MaxSplayDegrees = 45.f;
@@ -104,12 +141,6 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Robot|Arms", meta=(ClampMin="0", ClampMax="4"))
 	float ExtendedElbow = 2.f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Robot|Arms", meta=(ClampMin="1"))
-	float ElbowDegreesPerSecond = 150.f;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Robot|Arms", meta=(ClampMin="0.1"))
-	float GripPerSecond = 5.f;
-
 private:
 	enum class EDriveMode { Combined, Hip, Thigh };
 	EDriveMode Mode = EDriveMode::Combined;
@@ -122,15 +153,18 @@ private:
 	void ApplyInput(bool bRightLeg, uint8 Keys, float DeltaSeconds);
 	FPFLegAngles Targets[2];
 	FPFArmState Arms[2];
-	bool bArmDirty[2] = {true, true};
-	void ReadLocalArm(const APlayerController* PC, bool bRightArm);
+	FPFRobotSideMotion Motion[2];
+	uint8 SuppressedHolds = 0;
+	bool bParkedKnee = false;
+	void ReadLocalAim(const APlayerController* PC, bool bRightArm, uint8 Keys);
 	void UpdateArms(float DeltaSeconds);
 	void DriveArm(bool bRightArm);
 	void UpdateContact(bool bRightArm);
 	void ReleaseContact(bool bRightArm);
 	FVector LastNormals[2] = {FVector::UpVector, FVector::UpVector};
+	FQuat LastMeshRotation[2] = {FQuat::Identity, FQuat::Identity};
 	void ResetPose(bool bGround);
 	void UpdateCamera();
-	bool InitializePhysics();
+	bool InitializePhysics(bool bRestore = false);
 	void DriveLeg(bool bRightLeg);
 };

@@ -41,12 +41,7 @@ void APFRobotCoopPilot::AttachToRig(APFRobotTestPawn* Rig, bool bGuest)
 	UE_LOG(LogTemp, Display, TEXT("Robot co-op seat %s on %s"), bGuest ? TEXT("RIGHT") : TEXT("LEFT"), *Rig->GetName());
 }
 
-void APFRobotCoopPilot::ServerToggleArm_Implementation()
-{
-	if (bRightSide && GetController() && ServerRig) ServerRig->ToggleArm(true);
-}
-
-void APFRobotCoopPilot::ServerGripEdge_Implementation(uint8 Keys, uint16 Sequence, uint16 MouseX, uint16 MouseY)
+void APFRobotCoopPilot::ServerHoldChanged_Implementation(uint8 Keys, uint16 Sequence, uint16 MouseX, uint16 MouseY)
 {
 	ServerSetKeys_Implementation(Keys, Sequence, MouseX, MouseY);
 }
@@ -74,8 +69,9 @@ uint8 APFRobotCoopPilot::GetRemoteKeys() const
 void APFRobotCoopPilot::CaptureFrame()
 {
 	const UPFRobotGrounding* Ground = ServerRig->GetGrounding();
-	Frame.Origin = ServerRig->GetActorLocation();
+	Frame.Origin = ServerRig->GetViewOrigin();
 	Frame.Facing = ServerRig->GetActorRotation();
+	Frame.MeshTilt = ServerRig->GetRobotMesh()->GetRelativeRotation();
 	Frame.Travel = Ground->Travel();
 	Frame.Support = Ground->SupportIndex();
 	Frame.bBothDown = Ground->BothDown();
@@ -117,6 +113,7 @@ void APFRobotCoopPilot::DisplayFrame(float DeltaSeconds)
 	const float Alpha = bFirst || FVector::DistSquared(Frame.Origin, GetActorLocation()) > FMath::Square(75.f)
 		? 1.f : 1.f - FMath::Exp(-32.f * DeltaSeconds);
 	SetActorLocationAndRotation(FMath::Lerp(GetActorLocation(), FVector(Frame.Origin), Alpha), Frame.Facing);
+	Display->SetRelativeRotation(FQuat::Slerp(Display->GetRelativeRotation().Quaternion(), Frame.MeshTilt.Quaternion(), Alpha));
 	for (int32 Index = 0; Index < Frame.Bones.Num(); ++Index)
 	{
 		FTransform& Local = Display->BoneSpaceTransforms[Index];
@@ -128,7 +125,8 @@ void APFRobotCoopPilot::DisplayFrame(float DeltaSeconds)
 void APFRobotCoopPilot::UpdateView()
 {
 	const double Side = bRightSide ? 1. : -1.;
-	const FVector Eye = bSideCamera ? FVector(0, Side * 830, 180) : FVector(-630, Side * 580, 365);
+	FVector Eye = bSideCamera ? FVector(0, Side * 830, 180) : FVector(-630, Side * 580, 365);
+	if (Frame.Balance.Stability == EPFRobotStability::Fallen) Eye.Z += 170.;
 	Camera->SetRelativeLocationAndRotation(Eye, (FVector(0, 0, 160) - Eye).Rotation());
 }
 
@@ -143,14 +141,12 @@ void APFRobotCoopPilot::Tick(float DeltaSeconds)
 	UpdateView();
 	if (HasAuthority() || !bRightSide) return;
 
-	uint8 Keys = FPFLegInput::Read(*PC);
+	const uint8 Keys = FPFRobotInput::Read(*PC);
 	if (!PC->IsMoveInputIgnored() && !PC->IsLookInputIgnored())
 	{
 		float X, Y;
 		PC->GetInputMouseDelta(X, Y);
 		PendingMouse += FVector2D(X, Y);
-		if (PC->WasInputKeyJustPressed(EKeys::RightMouseButton)) ServerToggleArm();
-		if (PC->IsInputKeyDown(EKeys::LeftMouseButton) || PC->WasInputKeyJustPressed(EKeys::LeftMouseButton)) Keys |= GripBit;
 	}
 	else
 	{
@@ -166,7 +162,7 @@ void APFRobotCoopPilot::Tick(float DeltaSeconds)
 		MouseTotalX += DX;
 		MouseTotalY += DY;
 		++KeySequence;
-		if ((Keys ^ LastKeys) & GripBit) ServerGripEdge(Keys, KeySequence, MouseTotalX, MouseTotalY);
+		if ((Keys ^ LastKeys) & FPFRobotInput::HoldMask) ServerHoldChanged(Keys, KeySequence, MouseTotalX, MouseTotalY);
 		else ServerSetKeys(Keys, KeySequence, MouseTotalX, MouseTotalY);
 		LastKeys = Keys;
 		LastInputTime = Now;

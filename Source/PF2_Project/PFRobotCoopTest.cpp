@@ -34,7 +34,12 @@ bool FPFRobotCoopTest::RunTest(const FString& Parameters)
 		};
 		if (FPlatformTime::Seconds() - Start > 90.)
 		{
-			if (Pilot) Key(Pilot->HasAuthority() ? EKeys::LeftControl : EKeys::S, false);
+			if (Pilot)
+			{
+				Key(Pilot->HasAuthority() ? EKeys::SpaceBar : EKeys::S, false);
+				Key(EKeys::RightMouseButton, false);
+				Key(EKeys::LeftMouseButton, false);
+			}
 			AddError(FString::Printf(TEXT("Timed out waiting for co-op step %d"), Phase));
 			return true;
 		}
@@ -51,12 +56,11 @@ bool FPFRobotCoopTest::RunTest(const FString& Parameters)
 			PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::MouseY, IE_Axis, 100.f, 1));
 			if (bHost)
 			{
-				Key(EKeys::RightMouseButton, true);
-				Key(EKeys::RightMouseButton, false);
-				Key(EKeys::LeftControl, true);
+				Key(EKeys::SpaceBar, true);
 			}
 			else
 			{
+				Key(EKeys::RightMouseButton, true);
 				Key(EKeys::LeftMouseButton, true);
 				Phase = 3;
 				return false;
@@ -66,7 +70,7 @@ bool FPFRobotCoopTest::RunTest(const FString& Parameters)
 		}
 		if (Phase == 3)
 		{
-			if (Frame.Grip < .99f && FPlatformTime::Seconds() - Start < 15.) return false;
+			if (Frame.Grip < .99f || Frame.Elbow < 52.f) return false;
 			TestTrue(TEXT("Guest right hand closes"), Frame.Grip > .99f);
 			Key(EKeys::S, true);
 			Phase = 1;
@@ -75,7 +79,7 @@ bool FPFRobotCoopTest::RunTest(const FString& Parameters)
 		if (Phase == 1)
 		{
 			if (bHost ? Frame.LeftKnee < 64.f : Frame.Travel < 15.f) return false;
-			Key(bHost ? EKeys::LeftControl : EKeys::S, false);
+			if (!bHost) Key(EKeys::S, false);
 			Phase = 2;
 			return false;
 		}
@@ -102,6 +106,12 @@ bool FPFRobotCoopTest::RunTest(const FString& Parameters)
 			TestFalse(TEXT("Released guest seat"), It->HasPilot(true));
 		}
 		TestEqual(TEXT("Exactly one server rig"), Rigs, bHost ? 1 : 0);
+		if (bHost) Key(EKeys::SpaceBar, false);
+		else
+		{
+			Key(EKeys::RightMouseButton, false);
+			Key(EKeys::LeftMouseButton, false);
+		}
 		if (!bHost)
 		{
 			const auto* Mesh = Pilot->FindComponentByClass<UPoseableMeshComponent>();

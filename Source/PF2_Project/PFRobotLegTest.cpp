@@ -135,7 +135,8 @@ bool FPFRobotLegTest::RunTest(const FString& Parameters)
 	for (int32 Step = 0; Step < 2; ++Step)
 	{
 		const int32 Stance = 1 - Step;
-		Hold(EKeys::LeftControl, .72f);
+		Key(EKeys::SpaceBar, true);
+		WaitFor(.65f);
 		Snapshot(TEXT("lift"), Stance);
 		if (Step == 1) Hold(EKeys::W, .26f);
 		Queue(.35f, [Anchor, Stance](APFRobotTestPawn& Pawn)
@@ -143,6 +144,7 @@ bool FPFRobotLegTest::RunTest(const FString& Parameters)
 			*Anchor = Pawn.GetGrounding()->SolePosition(Stance);
 		});
 		Tap(EKeys::Tab);
+		Key(EKeys::SpaceBar, false);
 		Key(EKeys::S, true);
 		Queue(.1f, [this, Anchor, Stance](APFRobotTestPawn& Pawn)
 		{
@@ -163,14 +165,16 @@ bool FPFRobotLegTest::RunTest(const FString& Parameters)
 			}
 		});
 		Tap(EKeys::Tab);
-		Hold(EKeys::SpaceBar, .95f);
+		WaitFor(.5f);
 		Snapshot(TEXT("plant"), Step);
 		Tap(EKeys::Tab);
 	}
 	Tap(EKeys::R);
 	WaitFor(1.f);
-	Hold(EKeys::LeftControl, .75f);
+	Key(EKeys::SpaceBar, true);
+	WaitFor(.75f);
 	Tap(EKeys::Tab);
+	Key(EKeys::SpaceBar, false);
 	Hold(EKeys::W, .2f);
 	Snapshot(TEXT("reverse"), 1);
 	Queue(0.f, [this](APFRobotTestPawn& Pawn)
@@ -330,34 +334,31 @@ bool FPFRobotLegTest::RunTest(const FString& Parameters)
 		Key(EKeys::S, false);
 		Tap(EKeys::R);
 		Key(Out, true);
-		Queue(.4f, [this, bRight](APFRobotTestPawn& Pawn)
+		Queue(.33f, [this, bRight](APFRobotTestPawn& Pawn)
 		{
-			TestEqual(TEXT("Splay at 60 degrees/sec"), Pawn.GetTarget(bRight).Splay, 24.f, 4.f);
+			TestEqual(TEXT("Splay midway through curve"), Pawn.GetTarget(bRight).Splay, 26.f, 5.f);
 		});
 		Queue(.7f, [](APFRobotTestPawn&) {});
 		Key(Out, false);
-		Key(EKeys::LeftControl, true);
-		Queue(.3f, [](APFRobotTestPawn&) {});
-		Key(EKeys::LeftControl, false);
-		Queue(.6f, [this, bRight](APFRobotTestPawn& Pawn)
+		Key(EKeys::SpaceBar, true);
+		Queue(.25f, [this, bRight](APFRobotTestPawn& Pawn)
 		{
-			const float Held = Pawn.GetTarget(bRight).Knee;
-			TestTrue(TEXT("Partial bend holds on release"), Held > 24.f && Held < 40.f);
-			TestEqual(TEXT("Partial bend actual"), Pawn.ReadAngles(bRight).Knee, Held, 1.f);
+			const float Partial = Pawn.GetTarget(bRight).Knee;
+			TestTrue(TEXT("Partial bend while held"), Partial > 20.f && Partial < 55.f);
 		});
-		Key(EKeys::LeftControl, true);
+		Key(EKeys::SpaceBar, false);
+		Check(.8f, TEXT("auto extend after partial bend"), {0.f, 45.f}, -3.f);
+		Key(EKeys::SpaceBar, true);
 		Check(2.f, TEXT("bend"), {0.f, 45.f, 0.f, 70.f}, 0.f);
-		Key(EKeys::LeftControl, false);
 		Tap(EKeys::Tab);
+		Key(EKeys::SpaceBar, false);
 		Queue(.5f, [this, bRight](APFRobotTestPawn& Pawn)
 		{
 			TestEqual(TEXT("Hold inactive knee"), Pawn.ReadAngles(bRight).Knee, 70.f, 1.f);
+			TestEqual(TEXT("No input transferred to new knee"), Pawn.GetTarget(!bRight).Knee, 0.f);
 		});
 		Tap(EKeys::Tab);
-		Check(.5f, TEXT("hold"), {0.f, 45.f, 0.f, 70.f}, 0.f);
-		Key(EKeys::SpaceBar, true);
 		Check(2.f, TEXT("extend"), {0.f, 45.f}, -3.f);
-		Key(EKeys::SpaceBar, false);
 		Key(In, true);
 		Check(2.f, TEXT("release"), {}, -3.f);
 		Key(In, false);
@@ -400,24 +401,28 @@ bool FPFRobotLegTest::RunTest(const FString& Parameters)
 			TestEqual(TEXT("Other shoulder unchanged"), Pawn.GetArm(!bRight).Raise, 0.f);
 			Pawn.AimArm(bRight, bRight ? 100.f : -100.f, 0.f);
 		});
-		Queue(.5f, [this, bRight](APFRobotTestPawn& Pawn)
+		Key(EKeys::RightMouseButton, true);
+		Queue(.7f, [this, bRight](APFRobotTestPawn& Pawn)
 		{
 			TestEqual(TEXT("Abduction reduces elbow limit"), Pawn.GetArm(bRight).Elbow, 58.f);
 		});
+		Key(EKeys::RightMouseButton, false);
 		Tap(EKeys::R);
-		WaitFor(.15f);
-		Tap(EKeys::RightMouseButton);
+		Queue(.15f, [this, bRight](APFRobotTestPawn& Pawn)
+		{
+			TestEqual(TEXT("Elbow starts extended"), Pawn.GetArm(bRight).Elbow, 2.f);
+		});
+		Key(EKeys::RightMouseButton, true);
 		Queue(.18f, [this, bRight](APFRobotTestPawn& Pawn)
 		{
-			TestTrue(TEXT("Extending"), Pawn.GetArm(bRight).Elbow < 70 && Pawn.GetArm(bRight).Elbow > 5);
+			TestTrue(TEXT("Folding while held"), Pawn.GetArm(bRight).Elbow < 70 && Pawn.GetArm(bRight).Elbow > 5);
 		});
-		Tap(EKeys::RightMouseButton);
+		Key(EKeys::RightMouseButton, false);
 		Queue(.55f, [this, bRight](APFRobotTestPawn& Pawn)
 		{
-			TestEqual(TEXT("Reversed during extension"), Pawn.GetArm(bRight).Elbow, 80.f);
+			TestEqual(TEXT("Release reverses fold"), Pawn.GetArm(bRight).Elbow, 2.f);
 			Pawn.AimArm(bRight, bRight ? 10.f : -10.f, 28.f);
 		});
-		Tap(EKeys::RightMouseButton);
 		WaitFor(1.f);
 		Key(EKeys::LeftMouseButton, true);
 		Queue(.7f, [this, bRight](APFRobotTestPawn& Pawn)

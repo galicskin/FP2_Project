@@ -4,6 +4,7 @@
 #include "PFRobotHandTarget.h"
 
 #include "Camera/CameraComponent.h"
+#include "Curves/CurveFloat.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/OverlapResult.h"
@@ -88,13 +89,47 @@ float RigX(const FQuat& Q)
 	return -FMath::RadiansToDegrees(FMath::Atan2(Q.GetAxisY().Z, Q.GetAxisZ().Z));
 }
 
-// Interpolate in normalized input space so both joints cross neutral together on reversal.
-float AdvanceAngle(float Angle, float Step, float Back, float Forward)
+// Keep hip and thigh synchronized across neutral despite their asymmetric limits.
+float AdvanceAngle(FPFRobotStroke& Stroke, float Angle, float Direction, float Back, float Forward,
+	const UCurveFloat* Curve, float Dt)
 {
-	if (Step == 0.f) return Angle;
-	const float Alpha = FMath::Clamp(Angle / (Angle < 0.f ? Back : Forward) + Step, -1.f, 1.f);
+	if (Direction == 0.f)
+	{
+		Stroke.Stop();
+		return Angle;
+	}
+	const float Current = Angle / (Angle < 0.f ? Back : Forward);
+	const float Alpha = Stroke.Advance(Current, Direction, 1.f, Curve, Dt);
 	return Alpha * (Alpha < 0.f ? Back : Forward);
 }
+}
+
+float FPFRobotStroke::Advance(float Current, float Target, float Range, const UCurveFloat* Curve, float Dt)
+{
+	if (Current == Target)
+	{
+		Stop();
+		return Target;
+	}
+	// Curve time is seconds for a full stroke. Shorten interrupted moves by the
+	// remaining distance. Mouse aim uses a fixed short response window (Range = 0).
+	if (TimeScale == 0.f || Goal != Target)
+	{
+		Start = Current;
+		Goal = Target;
+		Elapsed = 0.f;
+		TimeScale = Range > 0.f ? FMath::Max(.1f, FMath::Abs(Goal - Start) / Range) : 1.f;
+	}
+	Elapsed += Dt / TimeScale;
+	const bool bHasCurve = Curve && Curve->FloatCurve.GetNumKeys() >= 2;
+	const float End = bHasCurve ? Curve->FloatCurve.GetLastKey().Time : .3f;
+	if (Elapsed >= End)
+	{
+		Stop();
+		return Target;
+	}
+	const float Alpha = bHasCurve ? Curve->GetFloatValue(Elapsed) : FMath::SmoothStep(0.f, End, Elapsed);
+	return FMath::Lerp(Start, Goal, FMath::Clamp(Alpha, 0.f, 1.f));
 }
 
 APFRobotTestPawn::APFRobotTestPawn()
@@ -107,6 +142,23 @@ APFRobotTestPawn::APFRobotTestPawn()
 	static ConstructorHelpers::FObjectFinder<USkeletalMesh> Mesh(
 		TEXT("/Game/PF2/Characters/Robot/GameV02/SK_Robot_GameV02.SK_Robot_GameV02"));
 	Robot->SetSkeletalMesh(Mesh.Object);
+
+	auto LoadMotion = [](const TCHAR* Name)
+	{
+		const FString Path = FString::Printf(TEXT("/Game/PF2/Characters/Robot/GameV02/ControlCurves/CF_Robot_%s.CF_Robot_%s"), Name, Name);
+		ConstructorHelpers::FObjectFinder<UCurveFloat> Asset(*Path);
+		return Asset.Object;
+	};
+	StrideCurve = LoadMotion(TEXT("Stride"));
+	SplayCurve = LoadMotion(TEXT("Splay"));
+	KneeBendCurve = LoadMotion(TEXT("KneeBend"));
+	KneeExtendCurve = LoadMotion(TEXT("KneeExtend"));
+	ShoulderCurve = LoadMotion(TEXT("Shoulder"));
+	ElbowBendCurve = LoadMotion(TEXT("ElbowBend"));
+	ElbowExtendCurve = LoadMotion(TEXT("ElbowExtend"));
+	GripCurve = LoadMotion(TEXT("Grip"));
+	ReleaseCurve = LoadMotion(TEXT("Release"));
+
 	Robot->SetCollisionProfileName(TEXT("Ragdoll"));
 	Robot->SetEnableGravity(false);
 	Robot->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
@@ -130,36 +182,41 @@ void APFRobotTestPawn::BeginPlay()
 	}
 	DriveLeg(false);
 	DriveLeg(true);
+	for (FPFArmState& Arm : Arms) Arm.Elbow = ExtendedElbow;
 	UpdateArms(0.f);
 	UE_LOG(LogTemp, Display, TEXT("Robot test ready at %s"), *GetActorLocation().ToString());
 }
 
-bool APFRobotTestPawn::InitializePhysics()
+bool APFRobotTestPawn::InitializePhysics(bool bRestore)
 {
 	if (!Robot->GetSkeletalMeshAsset() || !Robot->GetPhysicsAsset())
 	{
 		return false;
 	}
 	const FReferenceSkeleton& Skeleton = Robot->GetSkeletalMeshAsset()->GetRefSkeleton();
-	// A fully spread leg sweeps through the same-side arm's workspace.
-	// Keep the authored asset and world collisions intact for all other users.
-	UPhysicsAsset* RigAsset = DuplicateObject<UPhysicsAsset>(Robot->GetPhysicsAsset(), this);
-	for (int32 Side = 0; Side < 2; ++Side)
+	UPhysicsAsset* RigAsset = Robot->GetPhysicsAsset();
+	if (!bRestore)
 	{
-		const int32 Upper = Skeleton.FindBoneIndex(ArmBones[Side].Upper);
-		const int32 Hip = Skeleton.FindBoneIndex(Legs[Side].Hip);
-		if (Upper == INDEX_NONE || Hip == INDEX_NONE) return false;
-		TArray<int32> ArmBodies, LegBodies;
-		for (int32 Index = 0; Index < RigAsset->SkeletalBodySetups.Num(); ++Index)
+		// A fully spread leg sweeps through the same-side arm's workspace.
+		// Keep the authored asset and world collisions intact for all other users.
+		RigAsset = DuplicateObject<UPhysicsAsset>(RigAsset, this);
+		for (int32 Side = 0; Side < 2; ++Side)
 		{
-			const int32 Bone = Skeleton.FindBoneIndex(RigAsset->SkeletalBodySetups[Index]->BoneName);
-			if (Bone == INDEX_NONE) return false;
-			if (Bone == Upper || Skeleton.BoneIsChildOf(Bone, Upper)) ArmBodies.Add(Index);
-			if (Bone == Hip || Skeleton.BoneIsChildOf(Bone, Hip)) LegBodies.Add(Index);
-		}
-		for (int32 Arm : ArmBodies)
-		{
-			for (int32 Leg : LegBodies) RigAsset->DisableCollision(Arm, Leg);
+			const int32 Upper = Skeleton.FindBoneIndex(ArmBones[Side].Upper);
+			const int32 Hip = Skeleton.FindBoneIndex(Legs[Side].Hip);
+			if (Upper == INDEX_NONE || Hip == INDEX_NONE) return false;
+			TArray<int32> ArmBodies, LegBodies;
+			for (int32 Index = 0; Index < RigAsset->SkeletalBodySetups.Num(); ++Index)
+			{
+				const int32 Bone = Skeleton.FindBoneIndex(RigAsset->SkeletalBodySetups[Index]->BoneName);
+				if (Bone == INDEX_NONE) return false;
+				if (Bone == Upper || Skeleton.BoneIsChildOf(Bone, Upper)) ArmBodies.Add(Index);
+				if (Bone == Hip || Skeleton.BoneIsChildOf(Bone, Hip)) LegBodies.Add(Index);
+			}
+			for (int32 Arm : ArmBodies)
+			{
+				for (int32 Leg : LegBodies) RigAsset->DisableCollision(Arm, Leg);
+			}
 		}
 	}
 	Robot->SetPhysicsAsset(RigAsset, true);
@@ -180,7 +237,7 @@ bool APFRobotTestPawn::InitializePhysics()
 		FTransform Local = Skeleton.GetRefBonePose()[Index];
 		if (Bone == ArmBones[0].Lower || Bone == ArmBones[1].Lower)
 		{
-			Local.SetRotation(Local.GetRotation() * FQuat(FVector::ForwardVector, FMath::DegreesToRadians(-FoldedElbow)));
+			Local.SetRotation(Local.GetRotation() * FQuat(FVector::ForwardVector, FMath::DegreesToRadians(-ExtendedElbow)));
 		}
 		World.Add(Local * Base);
 		FBodyInstance* Body = Robot->GetBodyInstance(Bone);
@@ -215,19 +272,13 @@ bool APFRobotTestPawn::InitializePhysics()
 	return true;
 }
 
-void APFRobotTestPawn::ReadLocalArm(const APlayerController* PC, bool bRightArm)
+void APFRobotTestPawn::ReadLocalAim(const APlayerController* PC, bool bRightArm, uint8 Keys)
 {
-	if (!PC || PC->IsMoveInputIgnored() || PC->IsLookInputIgnored())
-	{
-		SetGrip(bRightArm, false);
-		return;
-	}
+	if (!PC || PC->IsMoveInputIgnored() || PC->IsLookInputIgnored()) return;
 	float X = 0.f, Y = 0.f;
 	PC->GetInputMouseDelta(X, Y);
 	AimArm(bRightArm, X, Y);
-	if (PC->WasInputKeyJustPressed(EKeys::RightMouseButton)) ToggleArm(bRightArm);
-	SetGrip(bRightArm, PC->IsInputKeyDown(EKeys::LeftMouseButton) || PC->WasInputKeyJustPressed(EKeys::LeftMouseButton));
-	if (!bCoop && !bArmView && (X != 0.f || Y != 0.f || GetArm(bRightArm).bClosing || PC->WasInputKeyJustPressed(EKeys::RightMouseButton)))
+	if (!bCoop && !bArmView && (X != 0.f || Y != 0.f || (Keys & (FPFRobotInput::Grip | FPFRobotInput::Fold))))
 	{
 		bArmView = true;
 		UpdateCamera();
@@ -236,26 +287,13 @@ void APFRobotTestPawn::ReadLocalArm(const APlayerController* PC, bool bRightArm)
 
 void APFRobotTestPawn::AimArm(bool bRightArm, float MouseX, float MouseY)
 {
-	if (MouseX == 0.f && MouseY == 0.f) return;
-	const int32 Side = bRightArm ? 1 : 0;
-	FPFArmState& Arm = Arms[Side];
-	// Use robot axes, regardless of which side of the robot the camera is on.
-	Arm.Raise = FMath::Clamp(Arm.Raise + MouseY * MouseDegreesPerUnit,
+	if (Grounding->HasFallen() || (MouseX == 0.f && MouseY == 0.f)) return;
+	// Accumulate relative mouse movement against the destination, not the lagging motor.
+	FPFRobotSideMotion& Move = Motion[bRightArm ? 1 : 0];
+	Move.AimRaise = FMath::Clamp(Move.AimRaise + MouseY * MouseDegreesPerUnit,
 		-FMath::Clamp(MaxArmBack, 0.f, 55.f), FMath::Clamp(MaxArmRaise, 0.f, 105.f));
-	Arm.Spread = FMath::Clamp(Arm.Spread + (bRightArm ? MouseX : -MouseX) * MouseDegreesPerUnit,
+	Move.AimSpread = FMath::Clamp(Move.AimSpread + (bRightArm ? MouseX : -MouseX) * MouseDegreesPerUnit,
 		-5.f, FMath::Clamp(MaxArmSpread, 0.f, 70.f));
-	bArmDirty[Side] = true;
-}
-
-void APFRobotTestPawn::ToggleArm(bool bRightArm)
-{
-	FPFArmState& Arm = Arms[bRightArm ? 1 : 0];
-	Arm.bExtended = !Arm.bExtended;
-}
-
-void APFRobotTestPawn::SetGrip(bool bRightArm, bool bClosing)
-{
-	Arms[bRightArm ? 1 : 0].bClosing = bClosing;
 }
 
 void APFRobotTestPawn::UpdateArms(float DeltaSeconds)
@@ -263,17 +301,25 @@ void APFRobotTestPawn::UpdateArms(float DeltaSeconds)
 	for (int32 Side = 0; Side < 2; ++Side)
 	{
 		FPFArmState& Arm = Arms[Side];
-		const float A = FMath::Abs(Arm.Spread);
+		FPFRobotSideMotion& Move = Motion[Side];
+		const float Raise = Move.Raise.Advance(Arm.Raise, Move.AimRaise, 0.f, ShoulderCurve, DeltaSeconds);
+		const float Spread = Move.Spread.Advance(Arm.Spread, Move.AimSpread, 0.f, ShoulderCurve, DeltaSeconds);
+		const float A = FMath::Abs(Spread);
 		const float Limit = FMath::Min3(84.f, 103.f - .63f * A, 128.f - A);
-		const float Goal = Arm.bExtended ? FMath::Clamp(ExtendedElbow, 0.f, 4.f) : FoldedElbow;
-		const float Elbow = FMath::Clamp(FMath::FInterpConstantTo(Arm.Elbow, Goal, DeltaSeconds, ElbowDegreesPerSecond), 0.f, Limit);
-		const float Grip = FMath::FInterpConstantTo(Arm.Grip, Arm.bClosing ? 1.f : 0.f, DeltaSeconds, GripPerSecond);
-		if (bArmDirty[Side] || Elbow != Arm.Elbow || Grip != Arm.Grip)
+		const float Elbow = Move.Elbow.Advance(Arm.Elbow, Arm.bFolding ? FoldedElbow : ExtendedElbow,
+			FoldedElbow - ExtendedElbow, Arm.bFolding ? ElbowBendCurve : ElbowExtendCurve, DeltaSeconds);
+		const float Grip = Move.Grip.Advance(Arm.Grip, Arm.bClosing ? 1.f : 0.f, 1.f,
+			Arm.bClosing ? GripCurve : ReleaseCurve, DeltaSeconds);
+		// Restart at the actual limited pose when the shoulder frees up the elbow again.
+		if (Elbow > Limit) Move.Elbow.Stop();
+		const float SafeElbow = FMath::Clamp(Elbow, 0.f, Limit);
+		if (DeltaSeconds == 0.f || Raise != Arm.Raise || Spread != Arm.Spread || SafeElbow != Arm.Elbow || Grip != Arm.Grip)
 		{
-			Arm.Elbow = Elbow;
+			Arm.Raise = Raise;
+			Arm.Spread = Spread;
+			Arm.Elbow = SafeElbow;
 			Arm.Grip = Grip;
 			DriveArm(Side == 1);
-			bArmDirty[Side] = false;
 		}
 		UpdateContact(Side == 1);
 	}
@@ -407,6 +453,7 @@ void APFRobotTestPawn::DriveLeg(bool bRightLeg)
 	{
 		const int32 Side = bRightLeg ? 1 : 0;
 		LastNormals[Side] = Grounding->SurfaceNormal(Side);
+		LastMeshRotation[Side] = Robot->GetComponentQuat();
 		const FQuat Pelvis = Robot->GetBodyInstance(TEXT("pelvis"))->GetUnrealWorldTransform().GetRotation();
 		const FQuat Neutral = Pelvis * Hip * Thigh * Knee
 			* Skeleton.GetRefBonePose()[Skeleton.FindBoneIndex(Leg.Roll)].GetRotation()
@@ -429,8 +476,22 @@ void APFRobotTestPawn::ResetPose(bool bGround)
 	{
 		ReleaseContact(Side == 1);
 		Arms[Side] = FPFArmState{};
-		Arms[Side].Elbow = FoldedElbow;
-		bArmDirty[Side] = true;
+		Arms[Side].Elbow = ExtendedElbow;
+		Motion[Side] = FPFRobotSideMotion{};
+	}
+	bParkedKnee = false;
+	SuppressedHolds = 0;
+	// Mount and motor settings live on the instances. Rebuild them after ragdoll.
+	if (Grounding->HasFallen())
+	{
+		Robot->SetAllBodiesBelowSimulatePhysics(TEXT("pelvis"), false);
+		Robot->SetAllBodiesBelowPhysicsBlendWeight(TEXT("pelvis"), 0.f);
+		bReady = InitializePhysics(true);
+		if (!bReady)
+		{
+			UE_LOG(LogTemp, Error, TEXT("Could not restore robot constraints after fall"));
+			return;
+		}
 	}
 	Grounding->Reset(bGround);
 	bArmView = false;
@@ -440,14 +501,16 @@ void APFRobotTestPawn::ResetPose(bool bGround)
 	DriveLeg(true);
 }
 
-uint8 FPFLegInput::Read(const APlayerController& PC)
+uint8 FPFRobotInput::Read(const APlayerController& PC)
 {
 	if (PC.IsMoveInputIgnored()) return 0;
 	// A tap may start and finish before the same physics tick.
 	auto Active = [&PC](const FKey& Key) { return PC.IsInputKeyDown(Key) || PC.WasInputKeyJustPressed(Key); };
 	return (Active(EKeys::W) ? Forward : 0) | (Active(EKeys::S) ? Back : 0)
 		| (Active(EKeys::A) ? Left : 0) | (Active(EKeys::D) ? Right : 0)
-		| (Active(EKeys::LeftControl) ? Bend : 0) | (Active(EKeys::SpaceBar) ? Extend : 0);
+		| (Active(EKeys::SpaceBar) ? Bend : 0)
+		| (!PC.IsLookInputIgnored() && Active(EKeys::RightMouseButton) ? Fold : 0)
+		| (!PC.IsLookInputIgnored() && Active(EKeys::LeftMouseButton) ? Grip : 0);
 }
 
 void APFRobotTestPawn::AssignPilot(bool bRightLeg, APFRobotCoopPilot* Pilot)
@@ -465,101 +528,138 @@ bool APFRobotTestPawn::HasPilot(bool bRightLeg) const
 void APFRobotTestPawn::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
-	if (bCoop)
+	if (!bReady || !HasAuthority()) return;
+	const APlayerController* PC = bCoop
+		? (HasPilot(false) ? Cast<APlayerController>(Pilots[0]->GetController()) : nullptr)
+		: Cast<APlayerController>(GetController());
+	if (!bCoop && (!PC || !PC->IsLocalController())) return;
+
+	if (PC && !PC->IsMoveInputIgnored())
 	{
-		if (!bReady || !HasAuthority()) return;
-		const APlayerController* Host = HasPilot(false) ? Cast<APlayerController>(Pilots[0]->GetController()) : nullptr;
-		if (Host && !Host->IsMoveInputIgnored() && Host->WasInputKeyJustPressed(EKeys::R))
+		const bool bToggleGround = !bCoop && PC->WasInputKeyJustPressed(EKeys::G);
+		const bool bToggleFalls = Grounding->IsEnabled() && PC->WasInputKeyJustPressed(EKeys::F);
+		if (bToggleFalls) Grounding->ToggleFalls();
+		if (bToggleGround || PC->WasInputKeyJustPressed(EKeys::R) || (bToggleFalls && Grounding->HasFallen()))
 		{
-			ResetPose(true);
+			ResetPose(bToggleGround ? !Grounding->IsEnabled() : Grounding->IsEnabled());
 			return;
 		}
-		ApplyInput(false, Host ? FPFLegInput::Read(*Host) : 0, DeltaSeconds);
-		ApplyInput(true, HasPilot(true) ? Pilots[1]->GetRemoteKeys() : 0, DeltaSeconds);
-		ReadLocalArm(Host, false);
-		SetGrip(true, HasPilot(true) && Pilots[1]->IsGripHeld());
-		UpdateArms(DeltaSeconds);
-		return;
+		if (!bCoop && PC->WasInputKeyJustPressed(EKeys::V))
+		{
+			bSideCamera = !bSideCamera;
+			UpdateCamera();
+		}
 	}
-	const APlayerController* PC = Cast<APlayerController>(GetController());
-	if (!bReady || !PC || !PC->IsLocalController())
+	if (Grounding->HasFallen())
 	{
+		ReleaseContact(false);
+		ReleaseContact(true);
+		if (!bCoop) UpdateCamera();
 		return;
 	}
 
-	if (PC->IsMoveInputIgnored())
+	// Speed up motor targets only. Grounding, gravity and network time stay in real seconds.
+	const float MotionDt = DeltaSeconds * FMath::Clamp(MotionRate, .1f, 3.f);
+	if (bCoop)
 	{
-		SetGrip(bRight, false);
-		UpdateArms(DeltaSeconds);
+		const uint8 HostKeys = PC ? FPFRobotInput::Read(*PC) : 0;
+		ApplyInput(false, HostKeys, MotionDt);
+		ApplyInput(true, HasPilot(true) ? Pilots[1]->GetRemoteKeys() : 0, MotionDt);
+		ReadLocalAim(PC, false, HostKeys);
+		UpdateArms(MotionDt);
 		return;
 	}
+
+	uint8 Keys = FPFRobotInput::Read(*PC);
+	if (PC->IsMoveInputIgnored())
+	{
+		SuppressedHolds = 0;
+		bParkedKnee = false;
+		ApplyInput(false, 0, MotionDt);
+		ApplyInput(true, 0, MotionDt);
+		UpdateArms(MotionDt);
+		return;
+	}
+	SuppressedHolds &= Keys;
 	if (PC->WasInputKeyJustPressed(EKeys::Tab))
 	{
-		SetGrip(bRight, false);
+		// Park only a deliberately held knee. Do not transfer held buttons to the other side.
+		bParkedKnee = (Keys & ~SuppressedHolds & FPFRobotInput::Bend) != 0;
+		SuppressedHolds = Keys & FPFRobotInput::HoldMask;
 		bRight = !bRight;
 		bArmView = false;
-		UpdateCamera();
-	}
-	if (PC->WasInputKeyJustPressed(EKeys::V))
-	{
-		bSideCamera = !bSideCamera;
 		UpdateCamera();
 	}
 	if (PC->WasInputKeyJustPressed(EKeys::One)) Mode = EDriveMode::Hip;
 	if (PC->WasInputKeyJustPressed(EKeys::Two)) Mode = EDriveMode::Thigh;
 	if (PC->WasInputKeyJustPressed(EKeys::Three)) Mode = EDriveMode::Combined;
-	const bool bToggle = PC->WasInputKeyJustPressed(EKeys::G);
-	if (bToggle || PC->WasInputKeyJustPressed(EKeys::R))
-	{
-		ResetPose(bToggle ? !Grounding->IsEnabled() : Grounding->IsEnabled());
-		return;
-	}
 
-	ApplyInput(bRight, FPFLegInput::Read(*PC), DeltaSeconds);
-	ReadLocalArm(PC, bRight);
-	UpdateArms(DeltaSeconds);
+	Keys &= ~SuppressedHolds;
+	ApplyInput(!bRight, 0, MotionDt);
+	ApplyInput(bRight, Keys, MotionDt);
+	ReadLocalAim(PC, bRight, Keys);
+	UpdateArms(MotionDt);
 }
 
 void APFRobotTestPawn::ApplyInput(bool bRightLeg, uint8 Keys, float DeltaSeconds)
 {
+	const int32 Index = bRightLeg ? 1 : 0;
+	Arms[Index].bFolding = (Keys & FPFRobotInput::Fold) != 0;
+	Arms[Index].bClosing = (Keys & FPFRobotInput::Grip) != 0;
+	FPFRobotSideMotion& Move = Motion[Index];
 	// Positive rig pitch sends the suspended foot backwards.
-	const float Backward = int32(!!(Keys & FPFLegInput::Back)) - int32(!!(Keys & FPFLegInput::Forward));
-	const float Out = int32(!!(Keys & FPFLegInput::Left)) - int32(!!(Keys & FPFLegInput::Right));
+	const float Backward = int32(!!(Keys & FPFRobotInput::Back)) - int32(!!(Keys & FPFRobotInput::Forward));
+	const float Out = int32(!!(Keys & FPFRobotInput::Left)) - int32(!!(Keys & FPFRobotInput::Right));
 	const float Sign = bRightLeg ? -1.f : 1.f;
-	const float Step = DeltaSeconds / FMath::Max(SecondsToEnd, 0.01f);
-	FPFLegAngles& Goal = Targets[bRightLeg ? 1 : 0];
+	FPFLegAngles& Goal = Targets[Index];
 	const FPFLegAngles Old = Goal;
-	if (Mode != EDriveMode::Thigh)
-	{
-		Goal.HipY = Sign * AdvanceAngle(Sign * Goal.HipY, Step * Backward, 45.f, 24.f);
-	}
-	if (Mode != EDriveMode::Hip)
-	{
-		Goal.Thigh = AdvanceAngle(Goal.Thigh, Step * Backward, 15.f, 18.f);
-	}
+	Goal.HipY = Sign * AdvanceAngle(Move.Hip, Sign * Goal.HipY, Mode == EDriveMode::Thigh ? 0.f : Backward,
+		45.f, 24.f, StrideCurve, DeltaSeconds);
+	Goal.Thigh = AdvanceAngle(Move.Thigh, Goal.Thigh, Mode == EDriveMode::Hip ? 0.f : Backward,
+		15.f, 18.f, StrideCurve, DeltaSeconds);
 	const float SplayInput = Sign * Out;
-	if (!Grounding->BothDown() || SplayInput < 0.f)
+	if (SplayInput < 0.f || (SplayInput > 0.f && !Grounding->BothDown()))
 	{
-		Goal.Splay = FMath::Clamp(Goal.Splay + SplayInput * DeltaSeconds * SplayDegreesPerSecond, 0.f, MaxSplayDegrees);
+		Goal.Splay = Move.Splay.Advance(Goal.Splay, SplayInput > 0.f ? MaxSplayDegrees : 0.f,
+			MaxSplayDegrees, SplayCurve, DeltaSeconds);
 	}
-	const bool bBend = Keys & FPFLegInput::Bend;
-	const bool bExtend = Keys & FPFLegInput::Extend;
-	if (bBend != bExtend)
+	else
 	{
-		const float Speed = bBend ? KneeDegreesPerSecond : -ExtendDegreesPerSecond;
-		Goal.Knee = FMath::Clamp(Goal.Knee + DeltaSeconds * Speed, 0.f, 70.f);
+		Move.Splay.Stop();
+	}
+	if (!bCoop && bRightLeg != bRight && bParkedKnee)
+	{
+		Move.Knee.Stop();
+	}
+	else
+	{
+		const bool bBend = (Keys & FPFRobotInput::Bend) != 0;
+		Goal.Knee = Move.Knee.Advance(Goal.Knee, bBend ? 70.f : 0.f, 70.f,
+			bBend ? KneeBendCurve : KneeExtendCurve, DeltaSeconds);
 	}
 	const bool bPitching = Goal.HipY != Old.HipY || Goal.Thigh != Old.Thigh;
 	Grounding->PrepareInput(bRightLeg, Goal.Knee > Old.Knee, bPitching);
 	const bool bChanged = Goal.Knee != Old.Knee || bPitching || Goal.Splay != Old.Splay;
-	for (int32 Side = 0; Side < 2; ++Side)
+	const bool bRelevelAnkle = Grounding->IsEnabled() &&
+		(!LastNormals[Index].Equals(Grounding->SurfaceNormal(Index), .001) ||
+		 !LastMeshRotation[Index].Equals(Robot->GetComponentQuat(), .0001));
+	if (bChanged || bRelevelAnkle)
 	{
-		if ((bChanged && (Side == 1) == bRightLeg) ||
-			(Grounding->IsEnabled() && !LastNormals[Side].Equals(Grounding->SurfaceNormal(Side), .001)))
-		{
-			DriveLeg(Side == 1);
-		}
+		DriveLeg(bRightLeg);
 	}
+}
+
+FVector APFRobotTestPawn::GetViewOrigin() const
+{
+	if (!Grounding->HasFallen()) return GetActorLocation();
+	// The reference root stays at the last standing position. Follow the freed pelvis
+	// and send that displacement as the guest's mesh origin, preserving bone lengths.
+	const FReferenceSkeleton& Skeleton = Robot->GetSkeletalMeshAsset()->GetRefSkeleton();
+	const int32 Index = Skeleton.FindBoneIndex(TEXT("pelvis"));
+	const auto& Pose = Skeleton.GetRefBonePose();
+	const FVector Rest = (Pose[Index] * Pose[Skeleton.GetParentIndex(Index)]).GetLocation();
+	const FVector Pelvis = Robot->GetBodyInstance(TEXT("pelvis"))->GetUnrealWorldTransform().GetLocation();
+	return Pelvis - Robot->GetComponentTransform().TransformVector(Rest);
 }
 
 void APFRobotTestPawn::UpdateCamera()
@@ -567,7 +667,9 @@ void APFRobotTestPawn::UpdateCamera()
 	// Keep the horizon stable when switching legs mid-step.
 	const float Side = bRight && (bArmView || !Grounding->IsEnabled()) ? 1.f : -1.f;
 	const FVector Eye = bSideCamera ? FVector(0, Side * 830, 180) : FVector(-630, Side * 580, 365);
-	Camera->SetRelativeLocationAndRotation(Eye, (FVector(0, 0, 160) - Eye).Rotation());
+	const FVector Offset = GetActorTransform().InverseTransformPosition(GetViewOrigin());
+	const FVector View = Grounding->HasFallen() ? Eye + FVector(0, 0, 170) : Eye;
+	Camera->SetRelativeLocationAndRotation(Offset + View, (FVector(0, 0, 160) - View).Rotation());
 }
 
 const TCHAR* APFRobotTestPawn::GetDriveModeName() const

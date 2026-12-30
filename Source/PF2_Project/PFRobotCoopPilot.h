@@ -21,6 +21,9 @@ struct FPFRobotFrame
 	FRotator Facing = FRotator::ZeroRotator;
 
 	UPROPERTY()
+	FRotator MeshTilt = FRotator::ZeroRotator;
+
+	UPROPERTY()
 	TArray<FRotator> Bones;
 
 	UPROPERTY()
@@ -72,7 +75,6 @@ public:
 	void AttachToRig(APFRobotTestPawn* Rig, bool bGuest);
 	bool IsRightSide() const { return bRightSide; }
 	uint8 GetRemoteKeys() const;
-	bool IsGripHeld() const { return (GetRemoteKeys() & GripBit) != 0; }
 	const FPFRobotFrame& GetFrame() const { return Frame; }
 
 private:
@@ -80,10 +82,7 @@ private:
 	void ServerSetKeys(uint8 Keys, uint16 Sequence, uint16 MouseX, uint16 MouseY);
 
 	UFUNCTION(Server, Reliable)
-	void ServerToggleArm();
-
-	UFUNCTION(Server, Reliable)
-	void ServerGripEdge(uint8 Keys, uint16 Sequence, uint16 MouseX, uint16 MouseY);
+	void ServerHoldChanged(uint8 Keys, uint16 Sequence, uint16 MouseX, uint16 MouseY);
 
 	void CaptureFrame();
 	void DisplayFrame(float DeltaSeconds);
@@ -107,7 +106,6 @@ private:
 	bool bSideCamera = false;
 	uint8 LastKeys = 0;
 	uint16 KeySequence = 0;
-	static constexpr uint8 GripBit = 0x40;
 	uint16 MouseTotalX = 0;
 	uint16 MouseTotalY = 0;
 	FVector2D PendingMouse = FVector2D::ZeroVector;
