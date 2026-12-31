@@ -26,6 +26,7 @@ struct FPFRobotStability
 	double Posture = 0.;
 	double Shock = 0.;
 	bool Step(const FPFRobotStance& Stance, double Dt);
+	void RotateSamples(const FQuat& Delta);
 
 private:
 	struct FSample

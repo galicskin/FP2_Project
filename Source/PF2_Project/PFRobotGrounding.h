@@ -25,6 +25,8 @@ public:
 	bool HasFallen() const { return Balance.Stability == EPFRobotStability::Fallen; }
 	void ToggleFalls();
 	bool BothDown() const { return Feet[0].bDown && Feet[1].bDown; }
+	bool IsFootDown(int32 Side) const { return Feet[Side].bDown; }
+	void TurnBody(float Degrees);
 	int32 SupportIndex() const { return Support; }
 	FVector SolePosition(int32 Index) const;
 	FVector SurfaceNormal(int32 Index) const { return Feet[Index].Normal; }
@@ -78,6 +80,7 @@ private:
 	TObjectPtr<USkeletalMeshComponent> Robot;
 	FFoot Feet[2];
 	FVector Start = FVector::ZeroVector;
+	FQuat StartRotation = FQuat::Identity;
 	FVector Anchor = FVector::ZeroVector;
 	int32 Support = INDEX_NONE;
 	double VerticalSpeed = 0.;

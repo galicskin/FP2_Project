@@ -151,7 +151,8 @@ void APFRobotTestHUD::DrawHUD()
 		Line(FString::Printf(TEXT("Knee    L %.1f    R %.1f deg"), Frame.LeftKnee, Frame.RightKnee));
 		const TCHAR* Foot = Frame.Support < 0 ? TEXT("Air") : (Frame.Support == 0 ? TEXT("Left") : TEXT("Right"));
 		Line(FString::Printf(TEXT("Support    %s%s    Travel  %+.1f cm"), Frame.bBothDown ? TEXT("Both / ") : TEXT(""), Foot, Frame.Travel));
-		Line(bRight ? TEXT("D Spread   A Close   V View") : TEXT("A Spread   D Close   V View   R Reset"), Accent);
+		Line(FString::Printf(TEXT("A/D Turn   Hip %+.1f   Body %+.1f   V View%s"),
+			Frame.HipYaw, Frame.Facing.Yaw, bRight ? TEXT("") : TEXT("   R Reset")), Accent);
 		ArmInfo(Frame.ArmRaise, Frame.ArmSpread, Frame.Elbow, Frame.Grip, Frame.bContact);
 		Y = Canvas->SizeY - 38.f * Scale;
 		DrawRect(FLinearColor(0.01f, 0.02f, 0.04f, 0.84f), 14.f, Y - 6.f, 540.f * Scale, 29.f * Scale);
@@ -171,11 +172,12 @@ void APFRobotTestHUD::DrawHUD()
 	const FPFLegAngles Actual = Pawn->ReadAngles(bRight);
 	Line(FString::Printf(TEXT("%s    |    Target  /  Actual  (deg)"), Ground->IsEnabled() ? TEXT("Ground") : TEXT("Suspended")));
 	Line(FString::Printf(TEXT("Hip Y             %+.2f  /  %+.2f"), Goal.HipY, Actual.HipY));
-	Line(FString::Printf(TEXT("Hip X             %+.2f  /  %+.2f"), Goal.Splay, Actual.Splay));
+	if (Ground->IsEnabled()) Line(FString::Printf(TEXT("Hip yaw         %+.2f  /  %+.2f"), Goal.Yaw, Actual.Yaw));
+	else Line(FString::Printf(TEXT("Hip X             %+.2f  /  %+.2f"), Goal.Splay, Actual.Splay));
 	Line(FString::Printf(TEXT("Thigh X          %+.2f  /  %+.2f"), Goal.Thigh, Actual.Thigh));
 	Line(FString::Printf(TEXT("Knee X          %+.2f  /  %+.2f"), Goal.Knee, Actual.Knee));
-	const float OtherSplay = Pawn->ReadAngles(!bRight).Splay;
-	Line(FString::Printf(TEXT("Spread L + R    %.1f deg"), Actual.Splay + OtherSplay), Accent);
+	if (Ground->IsEnabled()) Line(FString::Printf(TEXT("Body yaw       %+.1f deg"), Pawn->GetActorRotation().Yaw), Accent);
+	else Line(FString::Printf(TEXT("Spread L + R    %.1f deg"), Actual.Splay + Pawn->ReadAngles(!bRight).Splay), Accent);
 	const FVector Foot = Pawn->ReadFootPosition(bRight);
 	Line(FString::Printf(TEXT("Foot XYZ    %.1f   %.1f   %.1f  cm"), Foot.X, Foot.Y, Foot.Z), Accent);
 	Line(FString::Printf(TEXT("Support   %s     Slip   %.2f cm"), Ground->ContactName(), Ground->Slip()), Accent);
@@ -185,5 +187,6 @@ void APFRobotTestHUD::DrawHUD()
 	ArmInfo(Arm.Raise, Arm.Spread, Arm.Elbow, Arm.Grip, Arm.Contact.IsValid());
 	Y = Canvas->SizeY - 38.f * Scale;
 	DrawRect(FLinearColor(0.01f, 0.02f, 0.04f, 0.84f), 14.f, Y - 6.f, 720.f * Scale, 29.f * Scale);
-	Line(TEXT("W/S Forward/Back    A/D Spread    Hold Space to bend leg    Tab Side    R Reset    B Balance"));
+	Line(FString::Printf(TEXT("W/S Forward/Back    A/D %s    Hold Space to bend leg    Tab Side    R Reset    B Balance"),
+		Ground->IsEnabled() ? TEXT("Turn") : TEXT("Spread")));
 }

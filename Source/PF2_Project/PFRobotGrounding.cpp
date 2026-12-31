@@ -27,6 +27,7 @@ bool UPFRobotGrounding::Initialize(USkeletalMeshComponent* Mesh)
 	Robot = Mesh;
 	const UPhysicsAsset* Asset = Robot->GetPhysicsAsset();
 	Start = GetOwner()->GetActorLocation();
+	StartRotation = GetOwner()->GetActorQuat();
 	Feet[0].Bone = TEXT("foot_l");
 	Feet[1].Bone = TEXT("foot_r");
 	for (FFoot& Foot : Feet)
@@ -54,6 +55,7 @@ void UPFRobotGrounding::Reset(bool bUseGround)
 	bGround = bUseGround;
 	bBendOnly = false;
 	Stability = FPFRobotStability{};
+	GetOwner()->SetActorRotation(StartRotation, ETeleportType::TeleportPhysics);
 	Robot->SetRelativeRotation(FQuat::Identity, false, nullptr, ETeleportType::TeleportPhysics);
 	if (bGround && bFallsEnabled) Balance.Stability = EPFRobotStability::Supported;
 	Support = INDEX_NONE;
@@ -83,6 +85,31 @@ void UPFRobotGrounding::SetBendOnly(bool bEnabled)
 	// Don't pay back a motor tracking error as a stride when directional input resumes.
 	if (bBendOnly && !bEnabled && Support != INDEX_NONE) Plant(Support, ContactPosition(Support));
 	bBendOnly = bEnabled;
+}
+
+void UPFRobotGrounding::TurnBody(float Degrees)
+{
+	if (!bGround || BothDown() || HasFallen()) return;
+	SetBendOnly(false);
+	AActor* Rig = GetOwner();
+	const FQuat LocalTurn(FVector::UpVector, FMath::DegreesToRadians(Degrees));
+	const FQuat Mesh = Robot->GetComponentQuat();
+	const FQuat WorldTurn = Mesh * LocalTurn * Mesh.Inverse();
+	const FVector Pivot = Support != INDEX_NONE ? SolePosition(Support) :
+		Robot->GetBodyInstance(TEXT("pelvis"))->GetUnrealWorldTransform().GetLocation();
+	const FVector Origin = Pivot + WorldTurn.RotateVector(Rig->GetActorLocation() - Pivot);
+
+	// Keep the camera level. With mesh rotation Tilt * Facing, postmultiplying
+	// Facing by LocalTurn also turns the mesh about its own tilted up axis.
+	const FQuat Facing = (Rig->GetActorQuat() * LocalTurn).GetNormalized();
+	Rig->SetActorLocationAndRotation(Origin, Facing, false, nullptr, ETeleportType::TeleportPhysics);
+	if (bFallsEnabled)
+	{
+		Robot->SetRelativeRotation((Facing.Inverse() * Mesh * LocalTurn).GetNormalized(),
+			false, nullptr, ETeleportType::TeleportPhysics);
+		Stability.RotateSamples(LocalTurn);
+	}
+	// Keep the planted anchor. Post-physics grounding corrects motor lag.
 }
 
 FVector UPFRobotGrounding::SolePosition(int32 Index) const

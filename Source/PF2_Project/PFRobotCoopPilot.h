@@ -36,6 +36,9 @@ struct FPFRobotFrame
 	float RightKnee = 0.f;
 
 	UPROPERTY()
+	float HipYaw = 0.f;
+
+	UPROPERTY()
 	int8 Support = -1;
 
 	UPROPERTY()

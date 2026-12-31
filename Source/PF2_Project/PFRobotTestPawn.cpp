@@ -69,17 +69,24 @@ void ConfigureUpperArmRange(FConstraintInstance& Joint, const FQuat& Ref, bool b
 	Joint.SetAngularTwistLimit(ACM_Limited, (ArmOutwardLimit + Inward) * .5f);
 }
 
-void ConfigureHipRange(FConstraintInstance& Joint, float MaxDegrees)
+constexpr float HipOutward = 45.f;
+constexpr float HipInward = 25.f;
+
+void ConfigureHipRange(FConstraintInstance& Joint, const FQuat& Ref)
 {
-	// Keep zero on the inner stop. The v02 child frame maps positive rig X to twist.
-	const float Half = MaxDegrees * 0.5f;
+	// Both v02 hips have local +Z along the upright mesh axis. Make this the
+	// twist axis. Preserve the joint pivots and center at the reference pose.
 	FTransform Child = Joint.GetRefFrame(EConstraintFrame::Frame1);
-	const float Offset = Joint.GetAngularTwistLimit() - Half;
-	Child.SetRotation(Child.GetRotation() * FQuat(FVector::ForwardVector, FMath::DegreesToRadians(Offset)));
+	FTransform Parent = Joint.GetRefFrame(EConstraintFrame::Frame2);
+	Child.SetRotation(FQuat(FVector::RightVector, -UE_HALF_PI));
+	Parent.SetRotation((Ref * Child.GetRotation()).GetNormalized());
 	Joint.SetRefFrame(EConstraintFrame::Frame1, Child);
-	Joint.SetAngularTwistLimit(ACM_Limited, Half);
-	// A narrow cone permits SLERP to track the combined pitch and abduction quaternion.
-	Joint.SetAngularSwing1Limit(ACM_Limited, 3.f);
+	Joint.SetRefFrame(EConstraintFrame::Frame2, Parent);
+	// 45 degrees each of pitch and IK roll combine to 60 degrees of swing
+	// and up to 19.5 degrees of extra twist. Motor targets limit each axis.
+	Joint.SetAngularTwistLimit(ACM_Limited, HipOutward + 20.f);
+	Joint.SetAngularSwing1Limit(ACM_Limited, 61.f);
+	Joint.SetAngularSwing2Limit(ACM_Limited, 61.f);
 }
 
 void SetJointTarget(FConstraintInstance& Joint, const FQuat& Local)
@@ -121,16 +128,17 @@ struct FRobotLegIK
 		float Roll, Pitch;
 	};
 
-	static FTransform Joint(FTransform Local, float X, float Y = 0.f)
+	static FTransform Joint(FTransform Local, float X, float Y = 0.f, float Yaw = 0.f)
 	{
-		Local.SetRotation(Local.GetRotation() * FQuat(FVector::RightVector, FMath::DegreesToRadians(Y))
+		Local.SetRotation(Local.GetRotation() * FQuat(FVector::UpVector, FMath::DegreesToRadians(Yaw))
+			* FQuat(FVector::RightVector, FMath::DegreesToRadians(Y))
 			* FQuat(FVector::ForwardVector, FMath::DegreesToRadians(-X)));
 		return Local;
 	}
 
 	FResult Evaluate(const FPFLegAngles& Pose) const
 	{
-		const FTransform H = Joint(Hip, Pose.Splay, Pose.HipY) * FTransform(Pelvis);
+		const FTransform H = Joint(Hip, Pose.Splay, Pose.HipY, Pose.Yaw) * FTransform(Pelvis);
 		const FTransform T = Joint(Thigh, Pose.Thigh) * H;
 		const FTransform K = Joint(Calf, Pose.Knee) * T;
 		const FQuat Neutral = K.GetRotation() * Ankle.GetRotation() * Foot.GetRotation() * Sole.GetRotation();
@@ -357,7 +365,7 @@ bool APFRobotTestPawn::InitializePhysics(bool bRestore)
 		const bool bHip = Bone == Legs[0].Hip || Bone == Legs[1].Hip;
 		if (bHip)
 		{
-			ConfigureHipRange(*Joint, MaxSplayDegrees);
+			ConfigureHipRange(*Joint, Local.GetRotation());
 		}
 		else if (Bone == ArmBones[0].Upper || Bone == ArmBones[1].Upper)
 		{
@@ -542,7 +550,7 @@ void APFRobotTestPawn::DriveLeg(bool bRightLeg)
 	const FLegBones& Leg = Legs[Side];
 	const FReferenceSkeleton& Skeleton = Robot->GetSkeletalMeshAsset()->GetRefSkeleton();
 	auto Ref = [&](FName Bone) { return Skeleton.GetRefBonePose()[Skeleton.FindBoneIndex(Bone)]; };
-	auto Drive = [&](FName Bone, float X, float Y = 0.f)
+	auto Drive = [&](FName Bone, float X, float Y = 0.f, float Yaw = 0.f)
 	{
 		FConstraintInstance* Joint = Robot->FindConstraintInstance(Bone);
 		if (!Joint || !Joint->IsValidConstraintInstance())
@@ -550,7 +558,7 @@ void APFRobotTestPawn::DriveLeg(bool bRightLeg)
 			bReady = false;
 			return;
 		}
-		SetJointTarget(*Joint, FRobotLegIK::Joint(Ref(Bone), X, Y).GetRotation());
+		SetJointTarget(*Joint, FRobotLegIK::Joint(Ref(Bone), X, Y, Yaw).GetRotation());
 	};
 
 	FPFLegAngles& Goal = Targets[Side];
@@ -570,7 +578,7 @@ void APFRobotTestPawn::DriveLeg(bool bRightLeg)
 		Roll = Solved.Roll;
 		Pitch = Solved.Pitch;
 	}
-	Drive(Leg.Hip, Goal.Splay, Goal.HipY);
+	Drive(Leg.Hip, Goal.Splay, Goal.HipY, Goal.Yaw);
 	Drive(Leg.Thigh, Goal.Thigh);
 	Drive(Leg.Knee, Goal.Knee);
 	Drive(Leg.Roll, Roll);
@@ -672,7 +680,7 @@ void APFRobotTestPawn::Tick(float DeltaSeconds)
 	if (bCoop)
 	{
 		const uint8 HostKeys = PC ? FPFRobotInput::Read(*PC) : 0;
-		UpdateLegs(HostKeys, HasPilot(true) ? Pilots[1]->GetRemoteKeys() : 0, MotionDt);
+		UpdateLegs(HostKeys, HasPilot(true) ? Pilots[1]->GetRemoteKeys() : 0, DeltaSeconds);
 		ReadLocalAim(PC, false, HostKeys);
 		UpdateArms(MotionDt);
 		return;
@@ -683,7 +691,7 @@ void APFRobotTestPawn::Tick(float DeltaSeconds)
 	{
 		SuppressedHolds = 0;
 		bParkedKnee = false;
-		UpdateLegs(0, 0, MotionDt);
+		UpdateLegs(0, 0, DeltaSeconds);
 		UpdateArms(MotionDt);
 		return;
 	}
@@ -702,7 +710,7 @@ void APFRobotTestPawn::Tick(float DeltaSeconds)
 	if (PC->WasInputKeyJustPressed(EKeys::Three)) Mode = EDriveMode::Combined;
 
 	Keys &= ~SuppressedHolds;
-	UpdateLegs(bRight ? 0 : Keys, bRight ? Keys : 0, MotionDt);
+	UpdateLegs(bRight ? 0 : Keys, bRight ? Keys : 0, DeltaSeconds);
 	ReadLocalAim(PC, bRight, Keys);
 	UpdateArms(MotionDt);
 }
@@ -715,22 +723,19 @@ void APFRobotTestPawn::ApplyInput(bool bRightLeg, uint8 Keys, float DeltaSeconds
 	FPFRobotSideMotion& Move = Motion[Index];
 	// Positive rig pitch sends the suspended foot backwards.
 	const float Backward = int32(!!(Keys & FPFRobotInput::Back)) - int32(!!(Keys & FPFRobotInput::Forward));
-	const float Out = int32(!!(Keys & FPFRobotInput::Left)) - int32(!!(Keys & FPFRobotInput::Right));
 	const float Sign = bRightLeg ? -1.f : 1.f;
 	FPFLegAngles& Goal = ManualPose[Index];
 	Goal.HipY = Sign * AdvanceAngle(Move.Hip, Sign * Goal.HipY, Mode == EDriveMode::Thigh ? 0.f : Backward,
 		45.f, 24.f, StrideCurve, DeltaSeconds);
 	Goal.Thigh = AdvanceAngle(Move.Thigh, Goal.Thigh, Mode == EDriveMode::Hip ? 0.f : Backward,
 		15.f, 18.f, StrideCurve, DeltaSeconds);
-	const float SplayInput = Sign * Out;
-	if (SplayInput < 0.f || (SplayInput > 0.f && !Grounding->BothDown()))
+	// G is the suspended joint inspection stand, separate from actual flight.
+	if (!Grounding->IsEnabled())
 	{
-		Goal.Splay = Move.Splay.Advance(Goal.Splay, SplayInput > 0.f ? MaxSplayDegrees : 0.f,
+		const float Out = Sign * (int32(!!(Keys & FPFRobotInput::Left)) - int32(!!(Keys & FPFRobotInput::Right)));
+		if (Out == 0.f) Move.Splay.Stop();
+		else Goal.Splay = Move.Splay.Advance(Goal.Splay, Out > 0.f ? MaxSplayDegrees : 0.f,
 			MaxSplayDegrees, SplayCurve, DeltaSeconds);
-	}
-	else
-	{
-		Move.Splay.Stop();
 	}
 	if (!bCoop && bRightLeg != bRight && bParkedKnee)
 	{
@@ -744,12 +749,59 @@ void APFRobotTestPawn::ApplyInput(bool bRightLeg, uint8 Keys, float DeltaSeconds
 	}
 }
 
-// Only grounding needs both players' poses to select the support foot.
+void APFRobotTestPawn::Steer(uint8 LeftKeys, uint8 RightKeys, float DeltaSeconds)
+{
+	// Integrate the existing lateral Bezier curve in 45-degree strokes.
+	// Released, opposed and grounded inputs leave no pending rotation.
+	auto TurnStep = [&](int32 Side, uint8 Keys)
+	{
+		float& Phase = Motion[Side].TurnPhase;
+		const int32 Direction = int32(!!(Keys & FPFRobotInput::Right)) - int32(!!(Keys & FPFRobotInput::Left));
+		if (!Direction || Grounding->IsFootDown(Side))
+		{
+			Phase = 0.f;
+			return 0.f;
+		}
+		auto Sample = [&](float T)
+		{
+			if (!SplayCurve || SplayCurve->FloatCurve.GetNumKeys() < 2) return FMath::SmoothStep(0.f, 1.f, T);
+			return FMath::Clamp(SplayCurve->GetFloatValue(T * SplayCurve->FloatCurve.GetLastKey().Time), 0.f, 1.f);
+		};
+		const float From = FMath::Max(0.f, Phase * Direction);
+		const float To = From + DeltaSeconds / FMath::Max(.1f, TurnSecondsPer45);
+		const float Cycles = FMath::FloorToFloat(To);
+		Phase = Direction * (To - Cycles);
+		return Direction * 45.f * (Cycles + Sample(To - Cycles) - Sample(From));
+	};
+	const float Left = TurnStep(0, LeftKeys);
+	const float Right = TurnStep(1, RightKeys);
+	if (Left == 0.f && Right == 0.f) return;
+
+	// Store only the residual headings about their midpoint. No world Euler
+	// angles, IK feedback or accumulation of last frame's turn enter the mean.
+	const float Previous = ManualPose[0].Yaw;
+	const float Split = .5f * (Left - Right);
+	const float Next = FMath::Clamp(Previous + Split, -HipOutward, HipInward);
+	float Turn = .5f * (Left + Right);
+	if (Next != Previous + Split)
+	{
+		// At a stop, keep only the shared turn plus the allowed part of the
+		// differential. A stationary foot can never be dragged past a limit.
+		const float Common = Left * Right > 0.f ? FMath::Sign(Left) * FMath::Min(FMath::Abs(Left), FMath::Abs(Right)) : 0.f;
+		Turn = Common + (Turn - Common) * ((Next - Previous) / Split);
+	}
+	ManualPose[0].Yaw = Next;
+	ManualPose[1].Yaw = -Next;
+	if (Turn != 0.f) Grounding->TurnBody(Turn);
+}
+
 void APFRobotTestPawn::UpdateLegs(uint8 LeftKeys, uint8 RightKeys, float DeltaSeconds)
 {
 	const FPFLegAngles Old[2] = {ManualPose[0], ManualPose[1]};
-	ApplyInput(false, LeftKeys, DeltaSeconds);
-	ApplyInput(true, RightKeys, DeltaSeconds);
+	const float MotionDt = DeltaSeconds * FMath::Clamp(MotionRate, .1f, 3.f);
+	ApplyInput(false, LeftKeys, MotionDt);
+	ApplyInput(true, RightKeys, MotionDt);
+	if (Grounding->IsEnabled()) Steer(LeftKeys, RightKeys, DeltaSeconds);
 	bool bBending = false;
 	bool bSteering = false;
 	for (int32 Side = 0; Side < 2; ++Side)
@@ -758,7 +810,7 @@ void APFRobotTestPawn::UpdateLegs(uint8 LeftKeys, uint8 RightKeys, float DeltaSe
 		const bool bKneeChanged = Goal.Knee != Old[Side].Knee;
 		bBending |= bKneeChanged;
 		const bool bPitching = Goal.HipY != Old[Side].HipY || Goal.Thigh != Old[Side].Thigh;
-		const bool bChangingDirection = bPitching || Goal.Splay != Old[Side].Splay;
+		const bool bChangingDirection = bPitching || Goal.Yaw != Old[Side].Yaw || Goal.Splay != Old[Side].Splay;
 		bSteering |= bChangingDirection;
 		const bool bLifting = Goal.Knee > Old[Side].Knee && Goal.Knee > ManualPose[1 - Side].Knee;
 		Grounding->PrepareInput(Side == 1, bLifting, bPitching);
@@ -808,7 +860,8 @@ FPFLegAngles APFRobotTestPawn::ReadAngles(bool bRightLeg) const
 	const FLegBones& Leg = Legs[bRightLeg ? 1 : 0];
 	const FQuat HipQ = ReadDelta(*Robot, Leg.Hip);
 	FPFLegAngles Result;
-	Result.HipY = FMath::RadiansToDegrees(FMath::Asin(-HipQ.GetAxisX().Z));
+	Result.Yaw = FMath::RadiansToDegrees(FMath::Atan2(HipQ.GetAxisX().Y, HipQ.GetAxisX().X));
+	Result.HipY = FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(-HipQ.GetAxisX().Z, -1., 1.)));
 	Result.Splay = RigX(HipQ);
 	Result.Thigh = RigX(ReadDelta(*Robot, Leg.Thigh));
 	Result.Knee = RigX(ReadDelta(*Robot, Leg.Knee));

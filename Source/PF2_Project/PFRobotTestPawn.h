@@ -31,6 +31,7 @@ struct FPFRobotStroke
 struct FPFRobotSideMotion
 {
 	FPFRobotStroke Hip, Thigh, Splay, Knee, Raise, Spread, Elbow, Grip;
+	float TurnPhase = 0.f;
 	float AimRaise = 0.f;
 	float AimSpread = 0.f;
 };
@@ -41,6 +42,7 @@ struct FPFLegAngles
 	float Splay = 0.f;
 	float Thigh = 0.f;
 	float Knee = 0.f;
+	float Yaw = 0.f; // Signed A/D heading relative to the body. Positive turns right.
 };
 
 struct FPFArmState
@@ -124,6 +126,9 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Robot|Input", meta=(ClampMin="1.5", ClampMax="45"))
 	float MaxSplayDegrees = 45.f;
 
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Robot|Input", meta=(ClampMin="0.1"))
+	float TurnSecondsPer45 = .4f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Robot|Arms", meta=(ClampMin="0.01"))
 	float MouseDegreesPerUnit = 2.5f;
 
@@ -156,6 +161,7 @@ private:
 	bool bCoop = false;
 	TWeakObjectPtr<APFRobotCoopPilot> Pilots[2];
 	void ApplyInput(bool bRightLeg, uint8 Keys, float DeltaSeconds);
+	void Steer(uint8 LeftKeys, uint8 RightKeys, float DeltaSeconds);
 	void UpdateLegs(uint8 LeftKeys, uint8 RightKeys, float DeltaSeconds);
 	// Only input modifies this pose. IK offsets never feed back into the W/S or A/D strokes.
 	FPFLegAngles ManualPose[2];

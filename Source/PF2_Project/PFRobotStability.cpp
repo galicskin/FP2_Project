@@ -10,6 +10,20 @@ FVector FPFRobotStability::FSample::Sample(const FVector& Current, double Dt, bo
 	return bSeed ? FVector::ZeroVector : (Velocity - Old) / Dt;
 }
 
+void FPFRobotStability::RotateSamples(const FQuat& Delta)
+{
+	// Measurements are stored in the level facing frame. Do not interpret
+	// an A/D change of heading as a sudden swing of every limb.
+	for (int32 Side = 0; Side < 2; ++Side)
+	{
+		for (FSample* Sample : {&Legs[Side], &Hands[Side]})
+		{
+			Sample->Position = Delta.RotateVector(Sample->Position);
+			Sample->Velocity = Delta.RotateVector(Sample->Velocity);
+		}
+	}
+}
+
 bool FPFRobotStability::Step(const FPFRobotStance& Stance, double Dt)
 {
 	const bool bAir = Stance.Support == INDEX_NONE;

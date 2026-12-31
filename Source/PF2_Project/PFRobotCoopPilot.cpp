@@ -78,6 +78,7 @@ void APFRobotCoopPilot::CaptureFrame()
 	Frame.Balance = Ground->GetBalance();
 	Frame.LeftKnee = ServerRig->ReadAngles(false).Knee;
 	Frame.RightKnee = ServerRig->ReadAngles(true).Knee;
+	Frame.HipYaw = ServerRig->GetTarget(bRightSide).Yaw;
 	Frame.bPaired = ServerRig->HasPilot(false) && ServerRig->HasPilot(true);
 	const FPFArmState& Arm = ServerRig->GetArm(bRightSide);
 	Frame.ArmRaise = Arm.Raise;
@@ -112,7 +113,8 @@ void APFRobotCoopPilot::DisplayFrame(float DeltaSeconds)
 	if (Display->BoneSpaceTransforms.Num() != Frame.Bones.Num()) return;
 	const float Alpha = bFirst || FVector::DistSquared(Frame.Origin, GetActorLocation()) > FMath::Square(75.f)
 		? 1.f : 1.f - FMath::Exp(-32.f * DeltaSeconds);
-	SetActorLocationAndRotation(FMath::Lerp(GetActorLocation(), FVector(Frame.Origin), Alpha), Frame.Facing);
+	const FQuat Facing = FQuat::Slerp(GetActorQuat(), Frame.Facing.Quaternion(), Alpha);
+	SetActorLocationAndRotation(FMath::Lerp(GetActorLocation(), FVector(Frame.Origin), Alpha), Facing);
 	Display->SetRelativeRotation(FQuat::Slerp(Display->GetRelativeRotation().Quaternion(), Frame.MeshTilt.Quaternion(), Alpha));
 	for (int32 Index = 0; Index < Frame.Bones.Num(); ++Index)
 	{
