@@ -67,6 +67,7 @@ public:
 	bool IsRightSelected() const { return bRight; }
 	const TCHAR* GetDriveModeName() const;
 	const FPFLegAngles& GetTarget(bool bRightLeg) const { return Targets[bRightLeg ? 1 : 0]; }
+	const FPFLegAngles& GetManualPose(bool bRightLeg) const { return ManualPose[bRightLeg ? 1 : 0]; }
 	FPFLegAngles ReadAngles(bool bRightLeg) const;
 	FVector ReadFootPosition(bool bRightLeg) const;
 	UPFRobotGrounding* GetGrounding() const { return Grounding; }
@@ -135,6 +136,10 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Robot|Arms", meta=(ClampMin="0", ClampMax="70"))
 	float MaxArmSpread = 70.f;
 
+	// Inward travel from neutral, in degrees. Used when creating the shoulder constraints.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Robot|Arms", meta=(ClampMin="0", ClampMax="60"))
+	float MaxArmInward = 40.f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Robot|Arms", meta=(ClampMin="0", ClampMax="84"))
 	float FoldedElbow = 80.f;
 
@@ -151,6 +156,9 @@ private:
 	bool bCoop = false;
 	TWeakObjectPtr<APFRobotCoopPilot> Pilots[2];
 	void ApplyInput(bool bRightLeg, uint8 Keys, float DeltaSeconds);
+	void UpdateLegs(uint8 LeftKeys, uint8 RightKeys, float DeltaSeconds);
+	// Only input modifies this pose. IK offsets never feed back into the W/S or A/D strokes.
+	FPFLegAngles ManualPose[2];
 	FPFLegAngles Targets[2];
 	FPFArmState Arms[2];
 	FPFRobotSideMotion Motion[2];

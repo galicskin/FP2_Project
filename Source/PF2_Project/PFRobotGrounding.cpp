@@ -52,6 +52,7 @@ void UPFRobotGrounding::Reset(bool bUseGround)
 {
 	Balance = FPFRobotBalance{};
 	bGround = bUseGround;
+	bBendOnly = false;
 	Stability = FPFRobotStability{};
 	Robot->SetRelativeRotation(FQuat::Identity, false, nullptr, ETeleportType::TeleportPhysics);
 	if (bGround && bFallsEnabled) Balance.Stability = EPFRobotStability::Supported;
@@ -69,6 +70,19 @@ void UPFRobotGrounding::Reset(bool bUseGround)
 	}
 	MoveRig(Start - GetOwner()->GetActorLocation());
 	SetComponentTickEnabled(bGround);
+}
+
+FTransform UPFRobotGrounding::SoleLocal(int32 Index) const
+{
+	const FFoot& Foot = Feet[Index];
+	return FTransform(Foot.Box.GetRotation(), Foot.Box.TransformPosition(FVector(0., 0., -Foot.HalfSize.Z)));
+}
+
+void UPFRobotGrounding::SetBendOnly(bool bEnabled)
+{
+	// Don't pay back a motor tracking error as a stride when directional input resumes.
+	if (bBendOnly && !bEnabled && Support != INDEX_NONE) Plant(Support, ContactPosition(Support));
+	bBendOnly = bEnabled;
 }
 
 FVector UPFRobotGrounding::SolePosition(int32 Index) const
@@ -154,7 +168,8 @@ void UPFRobotGrounding::TickComponent(float DeltaTime, ELevelTick TickType, FAct
 
 	if (bFallsEnabled) ApplyLean();
 	FVector Delta = FVector::ZeroVector;
-	if (Support != INDEX_NONE)
+	// Space changes height. Small transient toe/heel offsets must not propel the rig.
+	if (Support != INDEX_NONE && !bBendOnly)
 	{
 		Delta = Anchor - ContactPosition(Support);
 		Delta.Z = 0.;
@@ -233,6 +248,7 @@ void UPFRobotGrounding::UpdateStability(const FSurface (&Ground)[2], double Vert
 	const auto* Pawn = CastChecked<APFRobotTestPawn>(GetOwner());
 	FPFRobotStance Stance;
 	Stance.Support = Support;
+	Stance.bBendOnly = bBendOnly;
 	Stance.LandingSpeed = LandingSpeed;
 	Stance.Overhang = Balance.Measure().Overhang;
 	const FTransform Mesh = Robot->GetComponentTransform();

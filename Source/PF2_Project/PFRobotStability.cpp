@@ -29,9 +29,11 @@ bool FPFRobotStability::Step(const FPFRobotStance& Stance, double Dt)
 	FVector ArmShock = FVector::ZeroVector;
 	for (int32 Side = 0; Side < 2; ++Side)
 	{
-		const FVector FootAcc = Legs[Side].Sample(Stance.Ankle[Side], Dt, bSeed);
+		// Coordinated vertical bending is not horizontal propulsion. Keep sampling
+		// the current pose so resuming W/S or A/D cannot replay the IK changes.
+		const FVector FootAcc = Legs[Side].Sample(Stance.Ankle[Side], Dt, bSeed || Stance.bBendOnly);
 		const FVector HandAcc = Hands[Side].Sample(Stance.Hand[Side], Dt, bSeed);
-		const FVector JointAcc = Angles[Side].Sample(Stance.Angles[Side], Dt, bSeed);
+		const FVector JointAcc = Angles[Side].Sample(Stance.Angles[Side], Dt, bSeed || Stance.bBendOnly);
 		const bool bSupport = Stance.Support == Side;
 		// With a fixed contact the pelvis accelerates opposite the support leg.
 		// Never differentiate across a change of support or use the yawing camera.

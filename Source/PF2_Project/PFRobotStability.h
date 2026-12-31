@@ -13,6 +13,7 @@ struct FPFRobotStance
 	double Footing = 0.;
 	double LandingSpeed = 0.;
 	int32 Support = INDEX_NONE;
+	bool bBendOnly = false;
 	uint8 Contacts = 0;
 	uint8 Planted = 0;
 };

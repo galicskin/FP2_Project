@@ -28,7 +28,8 @@ public:
 	int32 SupportIndex() const { return Support; }
 	FVector SolePosition(int32 Index) const;
 	FVector SurfaceNormal(int32 Index) const { return Feet[Index].Normal; }
-	FQuat SoleBasis(int32 Index) const { return Feet[Index].Box.GetRotation(); }
+	FTransform SoleLocal(int32 Index) const;
+	void SetBendOnly(bool bEnabled);
 	float Clearance(int32 Index) const { return Feet[Index].Gap; }
 	float Slip() const;
 	float Travel() const;
@@ -81,4 +82,5 @@ private:
 	int32 Support = INDEX_NONE;
 	double VerticalSpeed = 0.;
 	bool bGround = true;
+	bool bBendOnly = false;
 };

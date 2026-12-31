@@ -137,7 +137,8 @@ void APFRobotTestHUD::DrawHUD()
 	};
 	auto ArmInfo = [&](float Raise, float Spread, float Elbow, float Grip, bool bContact)
 	{
-		Line(FString::Printf(TEXT("Arm target   Up %+.0f   Out %+.0f   Elbow %.0f"), Raise, Spread, Elbow), Accent);
+		const TCHAR* Direction = Spread < 0.f ? TEXT("In") : TEXT("Out");
+		Line(FString::Printf(TEXT("Arm target   Up %+.0f   %s %.0f   Elbow %.0f"), Raise, Direction, FMath::Abs(Spread), Elbow), Accent);
 		Line(FString::Printf(TEXT("Hand   %.0f%%    %s"), 100.f * Grip, bContact ? TEXT("CONTACT") : TEXT("")), bContact ? FLinearColor::Green : Accent);
 		Line(TEXT("Mouse  Aim    Hold RMB  Bend   LMB  Grip"));
 	};
@@ -154,7 +155,7 @@ void APFRobotTestHUD::DrawHUD()
 		ArmInfo(Frame.ArmRaise, Frame.ArmSpread, Frame.Elbow, Frame.Grip, Frame.bContact);
 		Y = Canvas->SizeY - 38.f * Scale;
 		DrawRect(FLinearColor(0.01f, 0.02f, 0.04f, 0.84f), 14.f, Y - 6.f, 540.f * Scale, 29.f * Scale);
-		Line(TEXT("W/S Forward/Back    Hold Space to bend knee    B Balance   Esc Menu"));
+		Line(TEXT("W/S Forward/Back    Hold Space to bend   Both to squat    B Balance   Esc Menu"));
 		return;
 	}
 	if (!Pawn->IsRigReady())
@@ -184,5 +185,5 @@ void APFRobotTestHUD::DrawHUD()
 	ArmInfo(Arm.Raise, Arm.Spread, Arm.Elbow, Arm.Grip, Arm.Contact.IsValid());
 	Y = Canvas->SizeY - 38.f * Scale;
 	DrawRect(FLinearColor(0.01f, 0.02f, 0.04f, 0.84f), 14.f, Y - 6.f, 720.f * Scale, 29.f * Scale);
-	Line(TEXT("W/S Forward/Back    A/D Spread    Hold Space to bend knee    Tab Side    R Reset    B Balance"));
+	Line(TEXT("W/S Forward/Back    A/D Spread    Hold Space to bend leg    Tab Side    R Reset    B Balance"));
 }

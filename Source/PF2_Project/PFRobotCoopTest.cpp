@@ -102,7 +102,7 @@ bool FPFRobotCoopTest::RunTest(const FString& Parameters)
 		for (TActorIterator<APFRobotTestPawn> It(World); It; ++It)
 		{
 			++Rigs;
-			TestTrue(TEXT("Right hip only"), It->GetTarget(true).HipY < -1.f && It->GetTarget(false).HipY == 0.f);
+			TestTrue(TEXT("Right player alone commanded pitch"), It->GetManualPose(true).HipY < -1.f && It->GetManualPose(false).HipY == 0.f);
 			TestFalse(TEXT("Released guest seat"), It->HasPilot(true));
 		}
 		TestEqual(TEXT("Exactly one server rig"), Rigs, bHost ? 1 : 0);
